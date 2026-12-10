@@ -90,6 +90,7 @@ def parse_scale(text: str) -> tuple[int | None, int | None] | None:
 
 def evaluate(job: JobPosting, requirements: Requirements, experiences: list[ExperienceSnippet]) -> JobView:
     view = JobView(job=job, excluded=False)
+    _hard_business(job, requirements, view)
     _hard_headcount(job, requirements, view)
     _hard_city(job, requirements, view)
     _hard_employment(job, requirements, view)
@@ -276,6 +277,20 @@ def _prefer(requirements: Requirements, key: str) -> str | None:
     return None
 
 
+def _hard_business(job: JobPosting, requirements: Requirements, view: JobView) -> None:
+    business = _must(requirements, "公司业务")
+    if not business:
+        return
+    hay = "\n".join((job.company, job.industry, job.title, job.description))
+    if business in hay:
+        view.points.append(f"公司或启事里写了「{business}」。")
+        return
+    if not job.description_complete:
+        view.pending.append(f"公司业务是不是{business}")
+        return
+    view.conflicts.append(f"启事里没有看到公司业务「{business}」。")
+
+
 def _hard_headcount(job: JobPosting, requirements: Requirements, view: JobView) -> None:
     low = _must(requirements, "人数下限")
     high = _must(requirements, "人数上限")
@@ -403,6 +418,14 @@ def _preference_points(job: JobPosting, requirements: Requirements, view: JobVie
             view.points.append(f"公司业务对得上「{company}」。")
         else:
             view.gaps.append(f"没有看到公司业务「{company}」。")
+    other = _prefer(requirements, "其他")
+    if other and "一线" in other:
+        if any(name in (job.location or "") for name in ("北京", "上海", "广州", "深圳")):
+            view.points.append(f"地点「{job.location}」在一线城市，符合优先项。")
+        elif job.location and job.location != "未知":
+            view.gaps.append(f"地点是「{job.location}」，不是优先的一线，这条仍保留。")
+        else:
+            view.pending.append("地点未知，还不能确认是不是一线。")
     city = _prefer(requirements, "城市")
     if city:
         if job.location and city.split("、")[0] in job.location:

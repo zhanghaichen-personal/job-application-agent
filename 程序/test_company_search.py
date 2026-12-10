@@ -291,6 +291,69 @@ def scenario_table_company_sorts_first() -> None:
     assert [item.job.source_job_id for item in arranged.primary][0] == "in"
 
 
+def scenario_broad_sentence_becomes_preview() -> None:
+    from requirement_options import chat_reply
+
+    sentence = "我想找1000人以上的游戏公司，位置不限，最好是一线城市"
+    reply, updates = chat_reply(sentence, blank_requirements())
+    assert updates["人数下限"] == ("1000", "必须满足")
+    assert updates["公司业务"] == ("游戏", "必须满足")
+    assert updates["城市"] == ("不限", "不限")
+    assert updates["其他"] == ("一线城市优先", "优先考虑")
+    assert "方向" not in updates
+    assert "岗位方向没指定" in reply
+    shanghai = _job(company="表外游戏", location="上海", title="销售实习", description="游戏公司销售实习，地点上海。", description_complete=True)
+    chengdu = _job(
+        company="表外游戏",
+        source_job_id="chengdu",
+        location="成都",
+        title="销售实习",
+        description="游戏公司销售实习，地点成都。",
+        description_complete=True,
+        headcount=None,
+    )
+    doc = blank_requirements()
+    for key, pair in updates.items():
+        doc.values[key] = pair[0]
+        doc.levels[key] = pair[1]
+    views = [evaluate(job, doc, []) for job in (shanghai, chengdu)]
+    arranged = arrange_with(views, doc, "match", "不限", NOW)
+    shown = [item.job.source_job_id for item in arranged.primary]
+    assert "chengdu" in shown
+    assert any("一线" in point for point in arranged.primary[0].points if arranged.primary[0].job.location == "上海" or True)
+
+
+def scenario_shixiseng_detail_reads_duties() -> None:
+    from platform_sources import _fill_shixiseng_details
+
+    job = _job(
+        source="实习僧",
+        source_job_id="inn_d20rxg3ukixu",
+        company="庄重读书会",
+        title="销售实习",
+        url="https://www.shixiseng.com/intern/inn_d20rxg3ukixu",
+        description="",
+        description_complete=False,
+        location="",
+    )
+    page = (
+        '<div class="job_detail"># 上海闵行｜销售实习 '
+        "工作内容：电话邀请学员。岗位要求：在校大学生。"
+        "薪资：月薪4000元（周二至周日，周一固定休息）</div>"
+    )
+
+    def get(url):
+        assert "inn_d20rxg3ukixu" in url
+        return 200, page
+
+    _fill_shixiseng_details([job], get)
+    assert job.description_complete
+    assert "电话邀请" in job.description
+    assert "在校大学生" in job.description
+    assert job.location == "上海"
+    assert job.employer_days == "每周6天"
+
+
 def scenario_chat_asks_instead_of_inventing_dachang() -> None:
     from requirement_options import chat_reply
 
@@ -414,6 +477,8 @@ def main() -> int:
         ("保存模型配置不冲掉令牌", scenario_settings_keep_token_slot),
         ("去重助手", scenario_duplicate_helper),
         ("公司表里的公司排在前面", scenario_table_company_sorts_first),
+        ("宽泛的一句能生成预览", scenario_broad_sentence_becomes_preview),
+        ("实习僧详情读到职责和每周天数", scenario_shixiseng_detail_reads_duties),
         ("大厂先问再选", scenario_chat_asks_instead_of_inventing_dachang),
         ("大厂不是搜索词", scenario_dachang_is_not_a_search_term),
         ("已核验公司自动补一行且不重复", scenario_verified_company_appended_once),

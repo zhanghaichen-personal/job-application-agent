@@ -48,6 +48,8 @@ def _read_platform(
             "manual",
         )
     jobs = parse(body)
+    if name == "实习僧" and jobs:
+        _fill_shixiseng_details(jobs, reader)
     if not jobs:
         return [], SourceReport(
             name,
@@ -78,6 +80,53 @@ def _shixiseng_jobs(page: str) -> list[JobPosting]:
         if len(jobs) >= 20:
             break
     return jobs
+
+
+def _fill_shixiseng_details(jobs: list[JobPosting], get: Callable) -> None:
+    for job in jobs[:8]:
+        try:
+            status, body = get(job.url)
+        except Exception as exc:
+            job.description = f"详情页没有打开：{exc}。原链接仍可用。"
+            job.description_complete = False
+            continue
+        if status >= 400:
+            job.description = f"详情页没有打开：HTTP {status}。原链接仍可用。"
+            job.description_complete = False
+            continue
+        found = re.search(r'class="job_detail"[^>]*>(.*?)</div>', body, re.S)
+        if not found:
+            job.description = "详情页打开了，但没有找到职位描述。原链接仍可用。"
+            job.description_complete = False
+            continue
+        text = _readable(found.group(1))
+        if len(text) < 40:
+            job.description = "详情页的职位描述太短，没有当成完整 JD。原链接仍可用。\n" + text
+            job.description_complete = False
+            continue
+        job.description = text
+        job.description_complete = True
+        if "上海" in text:
+            job.location = job.location or "上海"
+        days = _days_from_text(text)
+        if days:
+            job.employer_days = f"每周{days}天"
+
+
+def _days_from_text(text: str) -> str:
+    numbered = re.search(r"每周\s*([0-9])\s*天", text)
+    if numbered:
+        return numbered.group(1)
+    span = re.search(r"周([一二三四五六日])至周([一二三四五六日])", text)
+    if not span:
+        return ""
+    order = "一二三四五六日"
+    start = order.find(span.group(1))
+    end = order.find(span.group(2))
+    if start < 0 or end < 0:
+        return ""
+    count = end - start + 1 if end >= start else (7 - start) + end + 1
+    return str(count) if 1 <= count <= 7 else ""
 
 
 def _zhipin_jobs(html: str) -> list[JobPosting]:
