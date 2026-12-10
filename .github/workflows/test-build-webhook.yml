@@ -1,9 +1,14 @@
 name: Test Build Webhook
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/test-build-webhook.yml]
 permissions: {}
 
 jobs:
   test:
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Diagnose Build webhook (single read-only test)'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -20,11 +25,33 @@ jobs:
             echo 'GROK_BUILD_WEBHOOK_TOKEN is missing.'
             exit 1
           fi
-          status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+          status=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/build-webhook-response.json" -w '%{http_code}' \
             -X POST "$WEBHOOK_URL" \
             -H "Authorization: Bearer $WEBHOOK_TOKEN" \
             -H 'Content-Type: application/json' \
             -H "Idempotency-Key: $GITHUB_RUN_ID" \
             --data '{"context":"MORO-WEBHOOK-TEST. Report only the branch and commit. Do not change files, access personal material, or create, comment on, approve, or merge any PR."}')
           echo "Build webhook HTTP $status"
-          test "$status" = 200
+          if [[ "$status" != "200" ]]; then
+            python - <<'PY'
+          import json, os, pathlib, re
+          body = pathlib.Path(os.environ["RUNNER_TEMP"]) / "build-webhook-response.json"
+          try:
+              data = json.loads(body.read_text()[:20000])
+          except (OSError, ValueError):
+              data = {}
+          value = (data.get("error") or data.get("message")) if isinstance(data, dict) else None
+          if isinstance(value, dict):
+              value = value.get("message") or value.get("code")
+          if isinstance(value, str):
+              for key in ("WEBHOOK_TOKEN", "WEBHOOK_URL"):
+                  if os.environ.get(key):
+                      value = value.replace(os.environ[key], "[redacted]")
+              value = re.sub(r"https?://[^\s<>]+|[\w.+-]+@[\w.-]+\.[A-Za-z]+|[A-Za-z0-9_+/=-]{18,}", "[redacted]", value)
+              value = " ".join(value.split())[:320]
+              print("Build detail: " + value)
+          else:
+              print("Build did not return a readable JSON error message.")
+          PY
+            exit 1
+          fi
