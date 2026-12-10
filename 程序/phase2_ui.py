@@ -113,6 +113,7 @@ def render_search_page() -> None:
                 now=now,
                 experiences=experiences,
                 include_demo=include_demo,
+                do_sync=True,
             )
         except Exception as exc:
             st.session_state.search_report = f"搜索没有完成：{exc}"
@@ -222,6 +223,10 @@ def _job_card(item: dict, table: ReviewTable, path: Path) -> None:
             st.write(f"状态：{row.status}")
         st.write(f"地点：{item.get('location') or '未知'}")
         st.write(f"来源：{item.get('source') or '未知'}")
+        if item.get("verification"):
+            st.write(f"核验：{item['verification']}")
+        if item.get("also_sources"):
+            st.write(f"其他来源：{item['also_sources']}")
         st.write("发布时间：" + (item.get("published") or "发布时间未知"))
         st.write("更新时间：" + (item.get("updated") or "未知"))
         if row:
@@ -423,6 +428,8 @@ def _pack(view: JobView) -> dict:
         "employer_days": job.employer_days or "未知",
         "employer_start": job.employer_start or "未知",
         "industry": job.industry,
+        "verification": job.verification,
+        "also_sources": job.also_sources,
         "headcount": list(job.headcount) if job.headcount else None,
         "demo": job.demo,
         "conflicts": view.conflicts,
@@ -458,6 +465,8 @@ def _unpack(item: dict) -> JobView:
         employer_start="" if item.get("employer_start") == "未知" else (item.get("employer_start") or ""),
         industry=item.get("industry") or "",
         demo=bool(item.get("demo")),
+        verification=item.get("verification") or "",
+        also_sources=item.get("also_sources") or "",
     )
     return JobView(
         job=job,

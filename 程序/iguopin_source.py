@@ -15,11 +15,12 @@ SOURCE_NAME = "国聘"
 
 
 class SourceReport:
-    def __init__(self, name: str, ok: bool, message: str, fetched: int) -> None:
+    def __init__(self, name: str, ok: bool, message: str, fetched: int, status: str = "") -> None:
         self.name = name
         self.ok = ok
         self.message = message
         self.fetched = fetched
+        self.status = status
 
 
 def fetch_iguopin(
@@ -58,16 +59,17 @@ def fetch_iguopin(
     if mode == "match" and keywords:
         jobs = [job for job in jobs if _hit(job, keywords)]
     if errors and not jobs:
-        return [], SourceReport(SOURCE_NAME, False, "国聘这次没有打开：" + errors[0], 0)
+        return [], SourceReport(SOURCE_NAME, False, "国聘这次没有打开：" + errors[0], 0, "failed")
     if errors:
         note = f"国聘读到 {len(jobs)} 条后中断：{errors[0]}"
-        return jobs, SourceReport(SOURCE_NAME, True, note, fetched)
+        return jobs, SourceReport(SOURCE_NAME, True, note, fetched, "checked")
     if mode == "match":
         shown = "、".join(keywords) if keywords else "没有关键词，按列表原样读取"
         message = f"国聘已打开。匹配模式用关键词「{shown}」取候选，再按岗位名和职位要求筛过，读到 {fetched} 条，留下 {len(jobs)} 条。"
     else:
         message = f"国聘已打开。时间模式没有用关键词缩小范围，按列表翻页读到 {fetched} 条，之后再按来源给出的开始时间筛选。"
-    return jobs, SourceReport(SOURCE_NAME, True, message, fetched)
+    status = "empty" if fetched == 0 else "checked"
+    return jobs, SourceReport(SOURCE_NAME, True, message, fetched, status)
 
 
 def _plan(mode: str, keywords: list[str]) -> list[dict]:

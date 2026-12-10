@@ -1,0 +1,320 @@
+"""公司库、跨来源去重、手动公司和同步。不访问网络。"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import traceback
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "程序"))
+
+from company_library import Company, dump_companies, find_company, load_companies, merge_company
+from company_sync import CATALOG_PATH, Conflict, MemoryGithub, sync_catalog
+from config_store import ModelSettings, save_model_settings
+from iguopin_source import SourceReport
+from job_match import JobPosting, arrange_with, evaluate
+from job_requirements import blank_requirements
+from search_flow import merge_duplicates, run_search
+
+NOW = datetime(2026, 12, 10, 12, 0, 0)
+
+
+def _job(**kwargs) -> JobPosting:
+    base = dict(
+        source="快手",
+        source_job_id="ks-1",
+        title="AI产品实习生",
+        company="快手",
+        location="北京",
+        url="https://campus.kuaishou.cn/#/campus/job-info/1",
+        published_at=NOW - timedelta(days=2),
+        updated_at=NOW - timedelta(days=1),
+        description="负责 AI 产品方案，工作地点北京。每周到岗 4 天。" * 2,
+        description_complete=True,
+        employment="实习",
+        verification="官网",
+    )
+    base.update(kwargs)
+    return JobPosting(**base)
+
+
+def _requirements():
+    doc = blank_requirements()
+    doc.values["方向"] = "AI产品"
+    doc.levels["方向"] = "必须满足"
+    doc.values["城市"] = "北京"
+    doc.levels["城市"] = "必须满足"
+    doc.values["用工类型"] = "实习"
+    doc.levels["用工类型"] = "必须满足"
+    return doc
+
+
+def _empty_iguopin(_mode, _keywords, post=None, pause=0):
+    return [], SourceReport("国聘", True, "国聘已打开。没有返回岗位。", 0, "empty")
+
+
+def scenario_manual_company_needs_no_code() -> None:
+    extra = Company(name="新小公司", careers_url="https://example.com/jobs", access="手动")
+    report, _arranged = run_search(
+        _requirements(),
+        mode="match",
+        window="不限",
+        now=NOW,
+        experiences=[],
+        catalog=[extra],
+        official={},
+        platforms=(),
+        post=lambda *_args, **_kwargs: {"code": 200, "data": {"list": []}},
+    )
+    assert any("新小公司 需手动" in item.message for item in report.sources)
+    assert all(item.name != "快手" for item in report.sources)
+
+
+def scenario_cross_source_keeps_official() -> None:
+    def kuaishou(_mode, _keywords, employment=""):
+        return [_job()], SourceReport("快手", True, "快手已打开。读到 1 条，留下 1 条。", 1, "checked")
+
+    def boss(_keywords):
+        found = _job(
+            source="BOSS直聘",
+            source_job_id="boss-9",
+            url="https://www.zhipin.com/job_detail/boss-9",
+            verification="仅平台来源",
+            published_at=None,
+        )
+        return [found], SourceReport("BOSS直聘", True, "BOSS直聘已打开，读到 1 条。", 1, "checked")
+
+    report, arranged = run_search(
+        _requirements(),
+        mode="match",
+        window="不限",
+        now=NOW,
+        experiences=[],
+        catalog=[Company(name="快手", access="已接入", adapter="kuaishou")],
+        official={"kuaishou": kuaishou},
+        platforms=(boss,),
+        post=lambda *_args, **_kwargs: {"code": 200, "data": {"list": []}},
+    )
+    shown = arranged.primary + arranged.unknown_time
+    assert len(shown) == 1
+    assert shown[0].job.verification == "官网"
+    assert "campus.kuaishou.cn" in shown[0].job.url
+    assert "BOSS直聘" in shown[0].job.also_sources
+    assert any(item.status == "checked" and item.name == "快手" for item in report.sources)
+
+
+def scenario_unknown_date_and_failed_source() -> None:
+    def meituan(_mode, _keywords, employment=""):
+        return [
+            _job(
+                source="美团",
+                source_job_id="mt-1",
+                company="美团",
+                url="https://zhaopin.meituan.com/web/position/detail?jobUnionId=mt-1",
+                published_at=None,
+                updated_at=NOW - timedelta(hours=2),
+            )
+        ], SourceReport("美团", True, "美团已打开。读到 1 条，留下 1 条。", 1, "checked")
+
+    def broken(_mode, _keywords, employment=""):
+        return [], SourceReport("腾讯", False, "腾讯查询失败：超时", 0, "failed")
+
+    _report, arranged = run_search(
+        _requirements(),
+        mode="time",
+        window="24小时",
+        now=NOW,
+        experiences=[],
+        catalog=[
+            Company(name="美团", access="已接入", adapter="meituan"),
+            Company(name="腾讯", access="已接入", adapter="tencent"),
+        ],
+        official={"meituan": meituan, "tencent": broken},
+        platforms=(),
+        post=lambda *_args, **_kwargs: {"code": 200, "data": {"list": []}},
+    )
+    assert any("查询失败" in item.message for item in _report.sources)
+    assert any(item.status == "failed" for item in _report.sources)
+    assert "mt-1" not in [item.job.source_job_id for item in arranged.primary]
+    assert "mt-1" in [item.job.source_job_id for item in arranged.unknown_time]
+
+
+def scenario_sorts_still_differ() -> None:
+    requirements = _requirements()
+    jobs = [
+        _job(source_job_id="old", published_at=NOW - timedelta(days=40), description="负责 AI 产品方案，地点北京。" * 3),
+        _job(
+            source_job_id="new",
+            title="产品实习生",
+            published_at=NOW - timedelta(days=1),
+            description="协助产品需求整理，地点北京。" * 3,
+        ),
+    ]
+    views = [evaluate(job, requirements, []) for job in jobs]
+    matched = arrange_with(views, requirements, "match", "不限", NOW)
+    timed = arrange_with(views, requirements, "time", "不限", NOW)
+    assert [item.job.source_job_id for item in matched.primary] != [item.job.source_job_id for item in timed.primary]
+
+
+def scenario_boss_company_saved_once() -> None:
+    def boss(_keywords):
+        found = _job(
+            source="BOSS直聘",
+            source_job_id="boss-small",
+            company="小山公司",
+            title="活动实习生",
+            location="北京",
+            url="https://www.zhipin.com/job_detail/boss-small",
+            verification="仅平台来源",
+            description="协助活动执行，地点北京。",
+            description_complete=True,
+            published_at=NOW - timedelta(days=1),
+        )
+        return [found, found], SourceReport("BOSS直聘", True, "BOSS直聘已打开，读到 2 条。", 2, "checked")
+
+    store = MemoryGithub()
+    report, arranged = run_search(
+        _requirements(),
+        mode="time",
+        window="不限",
+        now=NOW,
+        experiences=[],
+        catalog=[],
+        official={},
+        platforms=(boss,),
+        post=lambda *_args, **_kwargs: {"code": 200, "data": {"list": []}},
+        do_sync=True,
+        github=store,
+    )
+    shown = [item.job for item in arranged.primary + arranged.unknown_time]
+    assert any(job.company == "小山公司" for job in shown)
+    pending = store.prs[-1]
+    assert pending.count("小山公司") == 1
+    main = store.files.get(CATALOG_PATH)
+    assert main is None or "小山公司" not in main[1]
+    assert any("待审" in item.message or "待核" in report.message for item in report.sources) or "待审" in report.message
+
+
+def scenario_two_people_one_row() -> None:
+    company = Company(name="共享公司", careers_url="https://example.com/jobs", access="已接入", adapter="", verified_note="2026-12-10")
+    store = MemoryGithub()
+    first, first_result = sync_catalog([company], store, now=NOW)
+    assert first_result.wrote
+    assert find_company(first, "共享公司")
+    second, _second_result = sync_catalog([company], store, now=NOW)
+    text = store.files[CATALOG_PATH][1]
+    assert text.count("共享公司") == 1
+    assert len([row for row in second if row.name == "共享公司"]) == 1
+    again, again_result = sync_catalog([], store, now=NOW)
+    assert find_company(again, "共享公司")
+    assert not again_result.wrote
+
+
+def scenario_conflict_merges_to_one() -> None:
+    company = Company(name="同时发现", website="https://example.com", access="手动", verified_note="甲")
+
+    class Race(MemoryGithub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.files[CATALOG_PATH] = ("1", dump_companies([]))
+            self.reads = 0
+
+        def read(self, path: str):
+            self.reads += 1
+            if self.reads == 1:
+                return "1", dump_companies([])
+            return super().read(path)
+
+        def write(self, path: str, text: str, sha: str, message: str) -> str:
+            if sha == "1":
+                other = Company(name="同时发现", careers_url="https://jobs.example.com", access="手动", verified_note="乙")
+                self.files[path] = ("2", dump_companies([other]))
+                raise Conflict()
+            return super().write(path, text, sha, message)
+
+    store = Race()
+    rows, result = sync_catalog([company], store, now=NOW)
+    assert result.wrote
+    saved = load_companies_text(store.files[CATALOG_PATH][1])
+    found = [row for row in saved if row.name == "同时发现"]
+    assert len(found) == 1
+    assert found[0].website == "https://example.com" or found[0].careers_url == "https://jobs.example.com"
+    assert find_company(rows, "同时发现")
+
+
+def scenario_settings_keep_token_slot() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "本地配置.json"
+        path.write_text('{"github_token":"secret-token","model":"old"}\n', encoding="utf-8")
+        save_model_settings(path, ModelSettings(model="new-model", api_key=""))
+        text = path.read_text(encoding="utf-8")
+        assert "secret-token" in text
+        assert "new-model" in text
+
+
+def scenario_duplicate_helper() -> None:
+    merged = merge_duplicates(
+        [
+            _job(),
+            _job(source="国聘", source_job_id="gp", url="https://www.iguopin.com/job/detail?id=gp", verification=""),
+        ]
+    )
+    assert len(merged) == 1
+    assert merged[0].verification == "官网"
+    assert "国聘" in merged[0].also_sources
+
+
+def load_companies_text(text: str):
+    path = ROOT / "本地数据" / "测试公司库.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    try:
+        return load_companies(path)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def scenario_catalog_file_roundtrip() -> None:
+    rows = load_companies(ROOT / "data" / "companies.csv")
+    assert find_company(rows, "快手")
+    assert find_company(rows, "字节")
+    assert any(row.access == "发现用" for row in rows)
+    merged, state = merge_company(rows, Company(name="快手", aliases="Kwai"))
+    assert state == "changed"
+    assert "Kwai" in find_company(merged, "快手").aliases
+    again, second = merge_company(merged, Company(name="快手", aliases="Kwai"))
+    assert second == "unchanged"
+
+
+def main() -> int:
+    checks = [
+        ("手动公司不改代码", scenario_manual_company_needs_no_code),
+        ("跨站重复保留官网", scenario_cross_source_keeps_official),
+        ("未知发布日期和来源失败", scenario_unknown_date_and_failed_source),
+        ("两种排序不同", scenario_sorts_still_differ),
+        ("BOSS 新公司只入库一次", scenario_boss_company_saved_once),
+        ("两人同步后只有一条", scenario_two_people_one_row),
+        ("同时写入会合并", scenario_conflict_merges_to_one),
+        ("保存模型配置不冲掉令牌", scenario_settings_keep_token_slot),
+        ("去重助手", scenario_duplicate_helper),
+        ("公司表能读能合并", scenario_catalog_file_roundtrip),
+    ]
+    failed = 0
+    for name, func in checks:
+        try:
+            func()
+        except Exception:
+            failed += 1
+            print("FAIL " + name)
+            traceback.print_exc()
+        else:
+            print("OK   " + name)
+    print("失败" if failed else "全部通过", failed)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

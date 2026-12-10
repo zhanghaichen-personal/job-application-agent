@@ -31,6 +31,8 @@ class JobPosting:
     employer_start: str = ""
     industry: str = ""
     demo: bool = False
+    verification: str = ""
+    also_sources: str = ""
 
     def blob(self) -> str:
         return "\n".join(
