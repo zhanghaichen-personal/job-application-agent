@@ -1,0 +1,6 @@
+.venv/
+配置/本地配置.json
+本地数据/
+__pycache__/
+*.pyc
+*.tmp
