@@ -1,0 +1,30 @@
+name: Test Build Webhook
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send read-only test
+        env:
+          WEBHOOK_URL: ${{ secrets.GROK_BUILD_WEBHOOK_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.GROK_BUILD_WEBHOOK_TOKEN }}
+        run: |
+          if [[ ! "$WEBHOOK_URL" =~ ^https://api2\.cursor\.sh/automations/webhook/[a-zA-Z0-9_-]+$ ]]; then
+            echo 'Check GROK_BUILD_WEBHOOK_URL against the URL in Build.'
+            exit 1
+          fi
+          if [[ -z "$WEBHOOK_TOKEN" ]]; then
+            echo 'GROK_BUILD_WEBHOOK_TOKEN is missing.'
+            exit 1
+          fi
+          status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+            -X POST "$WEBHOOK_URL" \
+            -H "Authorization: Bearer $WEBHOOK_TOKEN" \
+            -H 'Content-Type: application/json' \
+            -H "Idempotency-Key: $GITHUB_RUN_ID" \
+            --data '{"context":"MORO-WEBHOOK-TEST. Report only the branch and commit. Do not change files, access personal material, or create, comment on, approve, or merge any PR."}')
+          echo "Build webhook HTTP $status"
+          test "$status" = 200
