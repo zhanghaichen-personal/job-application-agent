@@ -140,6 +140,7 @@ def run_search(
     platforms=None,
     do_sync: bool = False,
     github=None,
+    url_check=None,
 ) -> tuple[SearchReport, Arranged]:
     keywords = requirements_terms(requirements)
     employment = _employment(requirements)
@@ -181,7 +182,7 @@ def run_search(
         found, report = fetcher(keywords)
         jobs.extend(found)
         sources.append(report)
-        companies = _remember_platforms(companies, found)
+        companies = _remember_platforms(companies, found, url_check=url_check)
 
     if include_demo:
         jobs = demo_jobs(now) + jobs
@@ -261,26 +262,43 @@ def _employment(requirements: Requirements) -> str:
     return "" if not value or value == "未说明" else value
 
 
-def _remember_platforms(rows: list[Company], jobs: list[JobPosting]) -> list[Company]:
+def _remember_platforms(rows: list[Company], jobs: list[JobPosting], url_check=None) -> list[Company]:
     updated = list(rows)
+    check = url_check or _url_opens
     for job in jobs:
-        if not job.company or job.verification != "仅平台来源":
+        if not job.company:
             continue
-        if find_company(updated, job.company):
-            updated, _state = merge_company(
-                updated,
-                Company(name=job.company, verified_note=f"{job.source} {datetime.now():%Y-%m-%d}", access="待核"),
-            )
+        verified = job.verification == "官网" and bool(job.url) and check(job.url)
+        if not verified and job.verification != "仅平台来源":
             continue
         updated, _state = merge_company(
             updated,
             Company(
                 name=job.company,
-                business="",
-                careers_url="",
-                website="",
-                verified_note=f"{job.source} 仅平台来源 {job.url}",
-                access="待核",
+                cities=_city(job.location) if job.location else "",
+                careers_url=job.url if verified else "",
+                verified_note=(
+                    f"{job.source} 已核验 {datetime.now():%Y-%m-%d} {job.url}"
+                    if verified
+                    else f"{job.source} 仅平台来源 {job.url}"
+                ),
+                access="手动" if verified else "待核",
             ),
         )
     return updated
+
+
+def _url_opens(url: str) -> bool:
+    if not url.startswith("https://"):
+        return False
+    host = url.split("/")[2].lower()
+    if any(name in host for name in ("shixiseng.com", "zhipin.com", "iguopin.com", "example.com")):
+        return False
+    try:
+        from urllib.request import Request, urlopen
+
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(request, timeout=15) as response:
+            return response.status < 400
+    except Exception:
+        return False

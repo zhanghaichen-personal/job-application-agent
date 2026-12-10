@@ -277,6 +277,42 @@ def load_companies_text(text: str):
         path.unlink(missing_ok=True)
 
 
+def scenario_verified_company_appended_once() -> None:
+    def source(_keywords):
+        job = _job(
+            source="官网核验",
+            source_job_id="netease-1",
+            company="网易",
+            title="产品实习生",
+            location="北京",
+            url="https://hr.163.com/",
+            verification="官网",
+            description="负责产品实习，地点北京。",
+        )
+        return [job], SourceReport("官网核验", True, "已核验 1 条。", 1, "checked")
+
+    store = MemoryGithub()
+    common = dict(
+        mode="match",
+        window="不限",
+        now=NOW,
+        experiences=[],
+        official={},
+        platforms=(source,),
+        post=lambda *_args, **_kwargs: {"code": 200, "data": {"list": []}},
+        do_sync=True,
+        github=store,
+        url_check=lambda url: url == "https://hr.163.com/",
+    )
+    _report, arranged = run_search(_requirements(), catalog=[], **common)
+    assert any(item.job.company == "网易" for item in arranged.primary + arranged.unknown_time)
+    text = store.files[CATALOG_PATH][1]
+    assert text.count("\n网易,") == 1
+    result, _again = run_search(_requirements(), catalog=load_companies_text(text), **common)
+    assert store.files[CATALOG_PATH][1].count("\n网易,") == 1
+    assert result.sync is not None and not result.sync.wrote
+
+
 def scenario_beijing_intern_hides_social_post() -> None:
     from job_match import evaluate
 
@@ -336,6 +372,7 @@ def main() -> int:
         ("同时写入会合并", scenario_conflict_merges_to_one),
         ("保存模型配置不冲掉令牌", scenario_settings_keep_token_slot),
         ("去重助手", scenario_duplicate_helper),
+        ("已核验公司自动补一行且不重复", scenario_verified_company_appended_once),
         ("北京加实习排除社招", scenario_beijing_intern_hides_social_post),
         ("公司表能读能合并", scenario_catalog_file_roundtrip),
     ]
