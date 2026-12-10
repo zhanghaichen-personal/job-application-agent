@@ -198,25 +198,36 @@ def _time_key(item: JobView, names: set[str]) -> tuple:
 
 def _apply_company_gate(views: list[JobView], requirements: Requirements, names: set[str]) -> None:
     size, level = requirements.get("公司规模")
-    want_big = "大厂" in (size or "")
+    vague = size in ("大厂", "大厂优先") or ("大厂" in (size or "") and "1000" not in (size or "") and "公司表" not in (size or ""))
+    only_table = size == "只看公司表"
+    also_large = "1000" in (size or "")
     for item in views:
         listed = _listed(item, names)
         if listed and not any("公司表" in point for point in item.points):
             item.points.insert(0, "这家公司在公司表里，优先展示。")
-        if not want_big or item.excluded:
+        if item.excluded:
+            continue
+        if vague:
+            item.pending.append("公司范围还没从固定选项里选定，这次不按大厂排除。")
+            continue
+        if only_table and not listed:
+            item.conflicts.append("这家不在公司表里，不符合你选的「只看公司表」。")
+            item.excluded = True
+            continue
+        if not also_large:
             continue
         head = item.job.headcount
         known_big = bool(head and (head[0] or 0) >= 1000)
-        known_small = bool(head and (head[1] or 0) and (head[1] or 0) < 1000 and (head[0] or 0) < 1000)
+        known_small = bool(head and head[1] and head[1] < 1000 and (head[0] or 0) < 1000)
         if listed or known_big:
             if known_big:
-                item.points.append("启事写的人数达到 1000 人以上，按大厂计。")
+                item.points.append("启事写的人数达到 1000 人以上。")
             continue
         if level == "必须满足" and known_small:
-            item.conflicts.append("公司人数低于 1000，不符合你必须的大厂。")
+            item.conflicts.append("公司人数低于 1000，不符合你选的公司范围。")
             item.excluded = True
             continue
-        item.pending.append("算不算大厂还不能确定：公司表里没有，启事也没写人数。")
+        item.pending.append("算不算1000人以上还不能确定：公司表里没有，启事也没写人数。")
 
 
 def _in_window(job: JobPosting, window: str, now: datetime) -> bool:

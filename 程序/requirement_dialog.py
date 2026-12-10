@@ -119,7 +119,7 @@ def _read_clause(
             text = "大团队"
         _set(result, current, "团队规模", text, level)
     if any(word in clause for word in ("大厂", "大公司", "大型公司", "名企")):
-        _set(result, current, "公司规模", "大厂优先" if "优先" in clause or "更想" in clause else "大厂", level)
+        result.question = "大厂还没定。请选一个固定选项：只看公司表，或公司表优先并且1000人以上也看，或不限。"
     if any(word in clause for word in ("小公司", "小厂", "创业公司")):
         phrase = "小公司也可以" if "也可以" in clause else "小公司"
         _set(result, current, "公司规模", phrase, level)

@@ -42,7 +42,8 @@ def scenario_create_and_reopen() -> None:
         assert again.get("方向") == ("AI 产品", "优先考虑")
         assert again.get("用工类型") == ("实习", "优先考虑")
         assert again.get("城市") == ("北京", "优先考虑")
-        assert again.get("公司规模") == ("大厂优先", "优先考虑")
+        assert again.get("公司规模")[0] == "未说明"
+        assert reading.question and "大厂" in reading.question
         assert again.get("团队规模")[0] == "未说明"
         assert again.get("人数下限")[0] == "未说明"
         assert again.get("岗位业务") == ("AI 产品", "优先考虑")
@@ -72,7 +73,7 @@ def scenario_partial_update_keeps_preferences() -> None:
         assert again.get("方向") == before_direction
         assert again.get("岗位业务") == before_role
         assert again.get("公司业务") == before_business
-        assert "大厂优先" in again.get("公司规模")[0]
+        assert "大厂" not in again.get("公司规模")[0]
         assert "小公司也可以" in again.get("公司规模")[0]
         assert again.get("公司规模")[1] == "优先考虑"
         assert again.get("每周天数") == ("3", "必须满足")

@@ -22,6 +22,7 @@ from job_requirements import (
     summary_lines,
 )
 from requirement_dialog import interpret
+from requirement_options import QUESTIONS, chat_reply, preview_with
 from review_table import ReviewTable
 from search_flow import run_search
 
@@ -49,6 +50,8 @@ def render_requirements_page(settings: ModelSettings) -> None:
     st.subheader("已经记下的条件")
     for line in summary_lines(current):
         st.write(line)
+    _preset_questions(path, current)
+    _short_dialog(path, current)
     _requirement_preview(path, current)
     readback = st.session_state.get("readback_requirements") or ""
     if readback:
@@ -268,6 +271,52 @@ def _job_card(item: dict, table: ReviewTable, path: Path) -> None:
             review.save()
             _set_banner(message, "info")
             st.rerun()
+
+
+def _preset_questions(path: Path, current: Requirements) -> None:
+    st.subheader("直接选")
+    st.caption("筛选只用这些选项。选完放进预览，确认保存后才会写入。")
+    picks: dict[str, str] = {}
+    for key, title, choices in QUESTIONS:
+        labels = [label for label, _level in choices]
+        current_value, _level = current.get(key)
+        index = labels.index(current_value) if current_value in labels else len(labels) - 1
+        picks[key] = st.radio(title, labels, index=index, horizontal=True, key="preset-" + key)
+    if st.button("把选项放入预览"):
+        updates = {}
+        for key, _title, choices in QUESTIONS:
+            chosen = picks[key]
+            updates[key] = (chosen, dict(choices)[chosen])
+        drafted = preview_with(_draft_doc(current), updates)
+        _store_draft(path, current, render_requirements(drafted), [], "")
+        st.rerun()
+
+
+def _short_dialog(path: Path, current: Requirements) -> None:
+    st.subheader("短对话")
+    st.caption("说大厂的时候会先问你，不会自己猜。对得上选项才放进预览。")
+    history = st.session_state.setdefault("requirement_chat", [])
+    for role, text in history[-8:]:
+        with st.chat_message(role):
+            st.write(text)
+    utterance = st.chat_input("例如：北京的产品实习，尽快到岗")
+    if not utterance:
+        return
+    reply, updates = chat_reply(utterance, _draft_doc(current))
+    history.append(("user", utterance.strip()))
+    history.append(("assistant", reply))
+    if updates:
+        drafted = preview_with(_draft_doc(current), updates)
+        _store_draft(path, current, render_requirements(drafted), [reply], "")
+    st.rerun()
+
+
+def _store_draft(path: Path, current: Requirements, rendered: str, lines: list[str], question: str) -> None:
+    st.session_state.requirement_draft = rendered
+    st.session_state.requirement_base_rendered = rendered
+    st.session_state.requirement_fingerprint = current.fingerprint
+    st.session_state.requirement_question = question
+    st.session_state.requirement_lines = lines
 
 
 def _requirement_preview(path: Path, current: Requirements) -> None:

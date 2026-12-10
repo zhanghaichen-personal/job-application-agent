@@ -291,11 +291,23 @@ def scenario_table_company_sorts_first() -> None:
     assert [item.job.source_job_id for item in arranged.primary][0] == "in"
 
 
+def scenario_chat_asks_instead_of_inventing_dachang() -> None:
+    from requirement_options import chat_reply
+
+    reply, updates = chat_reply("我想去大厂", blank_requirements())
+    assert not updates
+    assert "只看公司表" in reply
+    reply, updates = chat_reply("北京的产品实习", blank_requirements())
+    assert updates["城市"][0] == "北京"
+    assert updates["方向"][0] == "产品"
+    assert updates["用工类型"][0] == "实习"
+
+
 def scenario_dachang_is_not_a_search_term() -> None:
     from requirement_dialog import interpret
 
     doc = interpret("我想找大厂的产品实习", blank_requirements()).apply(blank_requirements(), "我想找大厂的产品实习")
-    assert "大厂" in doc.get("公司规模")[0]
+    assert doc.get("公司规模")[0] == "未说明"
     assert "大厂" not in (doc.get("方向")[0] or "")
     terms = requirements_terms(doc)
     assert "大厂" not in terms
@@ -402,6 +414,7 @@ def main() -> int:
         ("保存模型配置不冲掉令牌", scenario_settings_keep_token_slot),
         ("去重助手", scenario_duplicate_helper),
         ("公司表里的公司排在前面", scenario_table_company_sorts_first),
+        ("大厂先问再选", scenario_chat_asks_instead_of_inventing_dachang),
         ("大厂不是搜索词", scenario_dachang_is_not_a_search_term),
         ("已核验公司自动补一行且不重复", scenario_verified_company_appended_once),
         ("北京加实习排除社招", scenario_beijing_intern_hides_social_post),
