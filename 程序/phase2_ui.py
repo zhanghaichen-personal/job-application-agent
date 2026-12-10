@@ -191,10 +191,11 @@ def _render_search_result(path: Path) -> None:
     elif not primary:
         st.info("默认结果是空的。下面如果有「发布时间未知」或「只有更新时间」的岗位，不能算作新发布。")
     mode_label = st.session_state.get("search_mode_label") or ""
+    st.caption("先排公司表里的公司，再排其他公司。大厂只认公司表，或启事写明 1000 人以上。成立时长和薪资这版没有数据，不筛。")
     if mode_label == "按匹配度":
-        st.caption("排序看匹配点有多少，不是百分比。匹配点来自岗位名、职位要求原文和你写下的偏好。")
+        st.caption("同一层里按岗位关键词的匹配点排序，不是百分比。")
     else:
-        st.caption("默认列表按来源给出的发布时间从新到旧。同一发布时间再看匹配点。")
+        st.caption("同一层里按来源给出的发布时间从新到旧。没有首发日期的不算新发布。")
     table = ReviewTable(_review_path(path))
     for item in primary:
         _job_card(item, table, path)

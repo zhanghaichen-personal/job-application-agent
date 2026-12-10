@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from company_library import normalize_name
 from job_requirements import UNSET, Requirements
 
 
@@ -159,7 +160,10 @@ def arrange_with(
     mode: str,
     window: str,
     now: datetime,
+    catalog_names: set[str] | None = None,
 ) -> Arranged:
+    names = catalog_names or set()
+    _apply_company_gate(views, requirements, names)
     hidden = [item for item in views if item.excluded]
     kept = [item for item in views if not item.excluded]
     if mode == "time":
@@ -169,16 +173,50 @@ def arrange_with(
             for item in kept
             if item not in primary and (item.job.published_at is None or _in_window_at(item.job.updated_at, window, now))
         ]
-        primary.sort(key=lambda item: (item.job.published_at or datetime.min, item.score), reverse=True)
-        unknown.sort(key=_recent_update, reverse=True)
+        primary.sort(key=lambda item: _time_key(item, names), reverse=True)
+        unknown.sort(key=lambda item: (_listed(item, names), _recent_update(item)), reverse=True)
         return Arranged(primary=primary, unknown_time=unknown, hidden=hidden)
     terms = requirements_terms(requirements)
     if terms:
         ranked = [item for item in kept if _contains_any(item.job.blob(), terms)]
     else:
         ranked = list(kept)
-    ranked.sort(key=lambda item: (item.score, -len(item.pending), item.job.published_at or datetime.min), reverse=True)
+    ranked.sort(
+        key=lambda item: (_listed(item, names), item.score, -len(item.pending), item.job.published_at or datetime.min),
+        reverse=True,
+    )
     return Arranged(primary=ranked, unknown_time=[], hidden=hidden)
+
+
+def _listed(item: JobView, names: set[str]) -> bool:
+    return normalize_name(item.job.company) in names
+
+
+def _time_key(item: JobView, names: set[str]) -> tuple:
+    return (_listed(item, names), item.job.published_at or datetime.min, item.score)
+
+
+def _apply_company_gate(views: list[JobView], requirements: Requirements, names: set[str]) -> None:
+    size, level = requirements.get("公司规模")
+    want_big = "大厂" in (size or "")
+    for item in views:
+        listed = _listed(item, names)
+        if listed and not any("公司表" in point for point in item.points):
+            item.points.insert(0, "这家公司在公司表里，优先展示。")
+        if not want_big or item.excluded:
+            continue
+        head = item.job.headcount
+        known_big = bool(head and (head[0] or 0) >= 1000)
+        known_small = bool(head and (head[1] or 0) and (head[1] or 0) < 1000 and (head[0] or 0) < 1000)
+        if listed or known_big:
+            if known_big:
+                item.points.append("启事写的人数达到 1000 人以上，按大厂计。")
+            continue
+        if level == "必须满足" and known_small:
+            item.conflicts.append("公司人数低于 1000，不符合你必须的大厂。")
+            item.excluded = True
+            continue
+        item.pending.append("算不算大厂还不能确定：公司表里没有，启事也没写人数。")
 
 
 def _in_window(job: JobPosting, window: str, now: datetime) -> bool:

@@ -192,7 +192,10 @@ def run_search(
     if do_sync:
         companies, sync_result = sync_catalog(companies, client, now=now)
     views = [evaluate(job, requirements, experiences) for job in jobs]
-    arranged = arrange_with(views, requirements, mode, window, now)
+    catalog_names: set[str] = set()
+    for company in companies:
+        catalog_names.update(company.names())
+    arranged = arrange_with(views, requirements, mode, window, now, catalog_names)
     return SearchReport(sources, sync_result), arranged
 
 

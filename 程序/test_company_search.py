@@ -277,6 +277,20 @@ def load_companies_text(text: str):
         path.unlink(missing_ok=True)
 
 
+def scenario_table_company_sorts_first() -> None:
+    requirements = _requirements()
+    outside = _job(company="表外公司", source_job_id="out", published_at=NOW, title="产品实习生")
+    inside = _job(
+        company="快手",
+        source_job_id="in",
+        published_at=NOW - timedelta(days=30),
+        title="产品实习生",
+    )
+    views = [evaluate(job, requirements, []) for job in (outside, inside)]
+    arranged = arrange_with(views, requirements, "time", "不限", NOW, {"快手"})
+    assert [item.job.source_job_id for item in arranged.primary][0] == "in"
+
+
 def scenario_dachang_is_not_a_search_term() -> None:
     from requirement_dialog import interpret
 
@@ -387,6 +401,7 @@ def main() -> int:
         ("同时写入会合并", scenario_conflict_merges_to_one),
         ("保存模型配置不冲掉令牌", scenario_settings_keep_token_slot),
         ("去重助手", scenario_duplicate_helper),
+        ("公司表里的公司排在前面", scenario_table_company_sorts_first),
         ("大厂不是搜索词", scenario_dachang_is_not_a_search_term),
         ("已核验公司自动补一行且不重复", scenario_verified_company_appended_once),
         ("北京加实习排除社招", scenario_beijing_intern_hides_social_post),
