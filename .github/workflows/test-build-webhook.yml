@@ -1,14 +1,9 @@
 name: Test Build Webhook
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths: [.github/workflows/test-build-webhook.yml]
+on: workflow_dispatch
 permissions: {}
 
 jobs:
   test:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Diagnose Build webhook (single read-only test)'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
