@@ -15,7 +15,7 @@ from company_library import Company, dump_companies, find_company, load_companie
 from company_sync import CATALOG_PATH, Conflict, MemoryGithub, sync_catalog
 from config_store import ModelSettings, save_model_settings
 from iguopin_source import SourceReport
-from job_match import JobPosting, arrange_with, evaluate
+from job_match import JobPosting, arrange_with, evaluate, requirements_terms
 from job_requirements import blank_requirements
 from search_flow import merge_duplicates, run_search
 
@@ -277,6 +277,21 @@ def load_companies_text(text: str):
         path.unlink(missing_ok=True)
 
 
+def scenario_dachang_is_not_a_search_term() -> None:
+    from requirement_dialog import interpret
+
+    doc = interpret("我想找大厂的产品实习", blank_requirements()).apply(blank_requirements(), "我想找大厂的产品实习")
+    assert "大厂" in doc.get("公司规模")[0]
+    assert "大厂" not in (doc.get("方向")[0] or "")
+    terms = requirements_terms(doc)
+    assert "大厂" not in terms
+    assert any("产品" in term for term in terms)
+    only_size = blank_requirements()
+    only_size.values["方向"] = "大厂"
+    only_size.values["用工类型"] = "实习"
+    assert requirements_terms(only_size) == ["实习"]
+
+
 def scenario_verified_company_appended_once() -> None:
     def source(_keywords):
         job = _job(
@@ -372,6 +387,7 @@ def main() -> int:
         ("同时写入会合并", scenario_conflict_merges_to_one),
         ("保存模型配置不冲掉令牌", scenario_settings_keep_token_slot),
         ("去重助手", scenario_duplicate_helper),
+        ("大厂不是搜索词", scenario_dachang_is_not_a_search_term),
         ("已核验公司自动补一行且不重复", scenario_verified_company_appended_once),
         ("北京加实习排除社招", scenario_beijing_intern_hides_social_post),
         ("公司表能读能合并", scenario_catalog_file_roundtrip),

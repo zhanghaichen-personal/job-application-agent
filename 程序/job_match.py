@@ -111,16 +111,31 @@ def evaluate(job: JobPosting, requirements: Requirements, experiences: list[Expe
     return view
 
 
+_SIZE_WORDS = ("大厂", "大公司", "大型公司", "名企", "小公司", "小厂", "创业公司", "大厂优先", "小公司也可以")
+
+
+def _role_piece(piece: str) -> str:
+    text = piece.strip()
+    for word in ("优先", "也可以", "希望", "想找"):
+        text = text.replace(word, "")
+    text = text.strip(" ，,。")
+    if not text or text in _SIZE_WORDS or text in ("大厂", "大公司", "小公司"):
+        return ""
+    return piece.strip()
+
+
 def requirements_terms(requirements: Requirements) -> list[str]:
     terms: list[str] = []
     for key in ("方向", "岗位业务", "公司业务", "希望做的工作"):
         value, _level = requirements.get(key)
         if value and value != UNSET:
-            compact = value.replace(" ", "")
-            terms.append(compact)
+            compact = _role_piece(value.replace(" ", ""))
+            if compact:
+                terms.append(compact)
             for piece in re.split(r"[\s、，,/]+", value):
-                if len(piece) >= 2:
-                    terms.append(piece)
+                kept = _role_piece(piece)
+                if len(kept) >= 2:
+                    terms.append(kept)
     extra: list[str] = []
     blob = "".join(terms)
     if "AI" in blob.upper() or "人工智能" in blob:
@@ -131,6 +146,10 @@ def requirements_terms(requirements: Requirements) -> list[str]:
     for term in terms + extra:
         if term and term not in seen:
             seen.append(term)
+    if not seen:
+        employment, _level = requirements.get("用工类型")
+        if employment and employment != UNSET:
+            seen.append("实习" if employment == "实习" else employment)
     return seen
 
 

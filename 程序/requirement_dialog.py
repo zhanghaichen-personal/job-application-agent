@@ -253,7 +253,7 @@ def _direction(clause: str) -> str:
     for city in CITIES:
         tail = tail.replace(city, "")
     tail = tail.replace("的", "")
-    for word in ("一份", "实习", "全职", "校招", "工作", "岗位"):
+    for word in ("一份", "实习", "全职", "校招", "工作", "岗位", "大厂优先", "大厂", "大公司", "大型公司", "名企", "小公司", "小厂", "创业公司", "优先"):
         tail = tail.replace(word, "")
     tail = re.sub(r"\s+", " ", tail).strip(" ，,。")
     if len(tail) < 2:
