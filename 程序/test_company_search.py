@@ -277,6 +277,42 @@ def load_companies_text(text: str):
         path.unlink(missing_ok=True)
 
 
+def scenario_beijing_intern_hides_social_post() -> None:
+    from job_match import evaluate
+
+    requirements = _requirements()
+    social = _job(
+        source="腾讯",
+        source_job_id="tx-social",
+        company="腾讯",
+        title="微信小店-产品策划-c端产品方向",
+        location="广州",
+        url="https://careers.tencent.com/jobdesc.html?postId=2064576214982639616",
+        description="负责产品规划。\n1年以上",
+        employment="社招",
+        verification="官网",
+        published_at=None,
+    )
+    intern = _job(
+        source="快手",
+        source_job_id="11301",
+        title="【留用实习】策略产品经理-商业化方向",
+        location="北京",
+        published_at=None,
+        updated_at=datetime(2026, 10, 27, 14, 30, 34),
+    )
+    views = [evaluate(job, requirements, []) for job in (social, intern)]
+    timed = arrange_with(views, requirements, "time", "不限", NOW)
+    hidden = [item.job.source_job_id for item in timed.hidden]
+    unknown = [item.job.source_job_id for item in timed.unknown_time]
+    primary = [item.job.source_job_id for item in timed.primary]
+    assert "tx-social" in hidden
+    assert "tx-social" not in primary
+    assert "tx-social" not in unknown
+    assert "11301" in unknown
+    assert "11301" not in primary
+
+
 def scenario_catalog_file_roundtrip() -> None:
     rows = load_companies(ROOT / "data" / "companies.csv")
     assert find_company(rows, "快手")
@@ -300,6 +336,7 @@ def main() -> int:
         ("同时写入会合并", scenario_conflict_merges_to_one),
         ("保存模型配置不冲掉令牌", scenario_settings_keep_token_slot),
         ("去重助手", scenario_duplicate_helper),
+        ("北京加实习排除社招", scenario_beijing_intern_hides_social_post),
         ("公司表能读能合并", scenario_catalog_file_roundtrip),
     ]
     failed = 0

@@ -130,7 +130,7 @@ def _kuaishou_job(item: dict) -> JobPosting:
         company="快手",
         location=location,
         url=f"https://campus.kuaishou.cn/#/campus/job-info/{job_id}",
-        published_at=_parse_clock(item.get("releaseTime")),
+        published_at=None,
         updated_at=_parse_millis(item.get("updateTime")),
         description=description.strip(),
         employment=employment,
@@ -167,9 +167,12 @@ def _tencent_job(item: dict) -> JobPosting:
     url = str(item.get("PostURL") or f"https://careers.tencent.com/jobdesc.html?postId={job_id}")
     if url.startswith("http://"):
         url = "https://" + url[len("http://") :]
-    description = str(item.get("Responsibility") or "")
+    years = str(item.get("RequireWorkYearsName") or "").strip()
+    description = "\n".join(part for part in (str(item.get("Responsibility") or ""), years) if part)
     title = str(item.get("RecruitPostName") or "未命名岗位")
     employment = "实习" if "实习" in title or "实习" in description else ""
+    if not employment and years and years not in ("不限", "在校生", "应届毕业生"):
+        employment = "社招"
     return _posting(
         source="腾讯",
         source_job_id=job_id,

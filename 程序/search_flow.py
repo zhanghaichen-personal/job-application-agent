@@ -144,6 +144,14 @@ def run_search(
     keywords = requirements_terms(requirements)
     employment = _employment(requirements)
     companies = list(catalog) if catalog is not None else load_companies(CATALOG)
+    sync_result = None
+    client = None
+    if do_sync:
+        client = github
+        if client is None:
+            loaded = github_from_config(CONFIG)
+            client = loaded[1] if loaded else None
+        companies, sync_result = sync_catalog(companies, client, now=now)
     sources: list[SourceReport] = []
     jobs: list[JobPosting] = []
 
@@ -180,12 +188,7 @@ def run_search(
         sources.append(SourceReport("演示", True, "另外加入了内置演示岗位，那些不是真实招聘。", len(demo_jobs(now)), "checked"))
 
     jobs = merge_duplicates(jobs)
-    sync_result = None
     if do_sync:
-        client = github
-        if client is None:
-            loaded = github_from_config(CONFIG)
-            client = loaded[1] if loaded else None
         companies, sync_result = sync_catalog(companies, client, now=now)
     views = [evaluate(job, requirements, experiences) for job in jobs]
     arranged = arrange_with(views, requirements, mode, window, now)

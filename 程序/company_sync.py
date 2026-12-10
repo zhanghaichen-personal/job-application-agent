@@ -127,16 +127,19 @@ def github_from_config(path: Path) -> tuple[str, object] | None:
     if not token:
         return None
     repo = raw.get("github_repo") if isinstance(raw.get("github_repo"), str) else ""
-    return token, GithubContentApi(token, (repo or REPO).strip() or REPO)
+    branch = raw.get("github_branch") if isinstance(raw.get("github_branch"), str) else ""
+    return token, GithubContentApi(token, (repo or REPO).strip() or REPO, branch.strip())
 
 
 class GithubContentApi:
-    def __init__(self, token: str, repo: str) -> None:
+    def __init__(self, token: str, repo: str, branch: str = "") -> None:
         self.token = token
         self.repo = repo
+        self.branch = branch
 
     def read(self, path: str) -> tuple[str, str] | None:
-        status, payload = self._request("GET", f"/repos/{self.repo}/contents/{path}")
+        ref = f"?ref={self.branch}" if self.branch else ""
+        status, payload = self._request("GET", f"/repos/{self.repo}/contents/{path}{ref}")
         if status == 404:
             return None
         if status >= 300 or not isinstance(payload, dict):
@@ -151,6 +154,8 @@ class GithubContentApi:
         }
         if sha:
             body["sha"] = sha
+        if self.branch:
+            body["branch"] = self.branch
         status, payload = self._request("PUT", f"/repos/{self.repo}/contents/{path}", body)
         if status == 409:
             raise Conflict()

@@ -248,8 +248,8 @@ def _hard_employment(job: JobPosting, requirements: Requirements, view: JobView)
         if "实习" in text:
             view.points.append("招聘启事里写了实习。")
             return
-        if "社招" in job.employment or "社会招聘" in text:
-            view.conflicts.append("这是社会招聘，启事里没有写实习。")
+        if _looks_social(job, text):
+            view.conflicts.append("这是社会招聘或写明了工作年限，启事里没有写实习。")
             return
         view.pending.append("是不是实习")
         return
@@ -260,6 +260,14 @@ def _hard_employment(job: JobPosting, requirements: Requirements, view: JobView)
         view.points.append(f"招聘启事里写了{kind}。")
         return
     view.pending.append("用工类型")
+
+
+def _looks_social(job: JobPosting, text: str) -> bool:
+    if job.employment in ("社招", "全职"):
+        return True
+    if "社招" in text or "社会招聘" in text:
+        return True
+    return bool(re.search(r"\d+\s*年以上", text))
 
 
 def _hard_days(job: JobPosting, requirements: Requirements, view: JobView) -> None:
