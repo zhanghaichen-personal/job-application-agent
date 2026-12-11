@@ -1,5 +1,7 @@
 {
   "api_base_url": "https://api.openai.com/v1",
   "model": "",
-  "api_key": ""
+  "api_key": "",
+  "github_token": "",
+  "github_repo": "zhanghaichen-personal/job-application-agent"
 }

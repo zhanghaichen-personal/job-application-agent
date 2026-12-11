@@ -22,6 +22,8 @@ from job_requirements import (
     summary_lines,
 )
 from requirement_dialog import interpret
+from requirement_model import resolve_utterance
+from requirement_options import QUESTIONS, preview_with
 from review_table import ReviewTable
 from search_flow import run_search
 
@@ -49,6 +51,8 @@ def render_requirements_page(settings: ModelSettings) -> None:
     st.subheader("已经记下的条件")
     for line in summary_lines(current):
         st.write(line)
+    _preset_questions(path, current)
+    _short_dialog(path, current, settings)
     _requirement_preview(path, current)
     readback = st.session_state.get("readback_requirements") or ""
     if readback:
@@ -67,17 +71,23 @@ def render_requirements_page(settings: ModelSettings) -> None:
             _set_banner("请先写一句求职要求。", "warning")
             st.rerun()
         base = _draft_doc(current)
-        reading = interpret(utterance, base, date.today())
-        drafted = reading.apply(base, utterance.strip())
-        rendered = render_requirements(drafted)
+        reply, updates, question = _resolve_for_page(utterance, base, settings)
+        if updates:
+            drafted = preview_with(base, updates)
+            rendered = render_requirements(drafted)
+        else:
+            reading = interpret(utterance, base, date.today())
+            rendered = render_requirements(reading.apply(base, utterance.strip()))
+            question = question or reading.question
+            reply = reply or "\n".join(reading.lines)
         st.session_state.requirement_draft = rendered
         st.session_state.requirement_base_rendered = rendered
         st.session_state.requirement_fingerprint = current.fingerprint
-        st.session_state.requirement_question = reading.question
-        st.session_state.requirement_lines = reading.lines
+        st.session_state.requirement_question = question
+        st.session_state.requirement_lines = [reply] if reply else []
         st.rerun()
     if settings.enabled():
-        st.caption("模型已配置。这一步仍由本机规则整理条件，避免模型编造你没说过的人数或日期。")
+        st.caption("模型已接上。短对话和「整理成预览」会把这一句发给模型。只保留你原句里出现过的字段，不能另编人数或日期。")
     else:
         st.caption("现在没有可用的模型密钥。求职要求由本机规则整理，不会上传。")
 
@@ -113,6 +123,7 @@ def render_search_page() -> None:
                 now=now,
                 experiences=experiences,
                 include_demo=include_demo,
+                do_sync=True,
             )
         except Exception as exc:
             st.session_state.search_report = f"搜索没有完成：{exc}"
@@ -120,6 +131,7 @@ def render_search_page() -> None:
             st.session_state.search_primary = []
             st.session_state.search_unknown = []
             st.session_state.search_hidden = []
+            st.session_state.search_catalog_gap = []
             st.rerun()
         table = ReviewTable(_review_path(path))
         shown = list(arranged.primary) + list(arranged.unknown_time)
@@ -132,6 +144,7 @@ def render_search_page() -> None:
         st.session_state.search_primary = [_pack(item) for item in arranged.primary]
         st.session_state.search_unknown = [_pack(item) for item in arranged.unknown_time]
         st.session_state.search_hidden = [_pack(item) for item in arranged.hidden]
+        st.session_state.search_catalog_gap = list(report.catalog_gap)
         st.session_state.search_mode_label = mode
         st.rerun()
     if "search_report" in st.session_state:
@@ -189,11 +202,17 @@ def _render_search_result(path: Path) -> None:
             st.warning("来源打开了，读到的岗位里没有留下符合条件的。和来源打不开不是同一件事。")
     elif not primary:
         st.info("默认结果是空的。下面如果有「发布时间未知」或「只有更新时间」的岗位，不能算作新发布。")
+    gap = st.session_state.get("search_catalog_gap") or []
+    if gap:
+        shown = "、".join(gap[:12])
+        extra = f"，还有 {len(gap) - 12} 家" if len(gap) > 12 else ""
+        st.info("公司表里这些公司和这次的公司业务对得上，但这轮没有自动读到职位：" + shown + extra + "。没有把它们当成零岗位。")
     mode_label = st.session_state.get("search_mode_label") or ""
+    st.caption("先排公司表里的公司，再排其他公司。大厂只认公司表，或启事写明 1000 人以上。成立时长和薪资这版没有数据，不筛。")
     if mode_label == "按匹配度":
-        st.caption("排序看匹配点有多少，不是百分比。匹配点来自岗位名、职位要求原文和你写下的偏好。")
+        st.caption("同一层里按岗位关键词的匹配点排序，不是百分比。")
     else:
-        st.caption("默认列表按来源给出的发布时间从新到旧。同一发布时间再看匹配点。")
+        st.caption("同一层里按来源给出的发布时间从新到旧。没有首发日期的不算新发布。")
     table = ReviewTable(_review_path(path))
     for item in primary:
         _job_card(item, table, path)
@@ -222,6 +241,10 @@ def _job_card(item: dict, table: ReviewTable, path: Path) -> None:
             st.write(f"状态：{row.status}")
         st.write(f"地点：{item.get('location') or '未知'}")
         st.write(f"来源：{item.get('source') or '未知'}")
+        if item.get("verification"):
+            st.write(f"核验：{item['verification']}")
+        if item.get("also_sources"):
+            st.write(f"其他来源：{item['also_sources']}")
         st.write("发布时间：" + (item.get("published") or "发布时间未知"))
         st.write("更新时间：" + (item.get("updated") or "未知"))
         if row:
@@ -241,13 +264,13 @@ def _job_card(item: dict, table: ReviewTable, path: Path) -> None:
             st.write("还没对上的偏好：")
             for line in item["gaps"]:
                 st.write("- " + line)
+        if item.get("description"):
+            st.write("工作内容和岗位要求：")
+            st.code(item["description"][:2000], language="text")
         if item.get("quotes"):
-            st.write("职位要求里的原句：")
+            st.write("对上的原句：")
             for line in item["quotes"]:
                 st.code(line, language="text")
-        elif item.get("description"):
-            st.write("职位要求原文：")
-            st.code(item["description"][:1200], language="text")
         if item.get("experience"):
             st.write("经历库里对得上的条目：")
             for line in item["experience"]:
@@ -262,6 +285,62 @@ def _job_card(item: dict, table: ReviewTable, path: Path) -> None:
             review.save()
             _set_banner(message, "info")
             st.rerun()
+
+
+def _preset_questions(path: Path, current: Requirements) -> None:
+    st.subheader("直接选")
+    st.caption("筛选只用这些选项。选完放进预览，确认保存后才会写入。")
+    picks: dict[str, str] = {}
+    for key, title, choices in QUESTIONS:
+        labels = [label for label, _level in choices]
+        current_value, _level = current.get(key)
+        index = labels.index(current_value) if current_value in labels else len(labels) - 1
+        picks[key] = st.radio(title, labels, index=index, horizontal=True, key="preset-" + key)
+    if st.button("把选项放入预览"):
+        updates = {}
+        for key, _title, choices in QUESTIONS:
+            chosen = picks[key]
+            updates[key] = (chosen, dict(choices)[chosen])
+        drafted = preview_with(_draft_doc(current), updates)
+        _store_draft(path, current, render_requirements(drafted), [], "")
+        st.rerun()
+
+
+def _short_dialog(path: Path, current: Requirements, settings: ModelSettings) -> None:
+    st.subheader("短对话")
+    if settings.enabled():
+        st.caption("这句话发给已配置的模型。你说出的岗位，比如策划，会记成方向。")
+    else:
+        st.caption("说得清的先放进预览。接上模型后，这一句改由模型解析。")
+    history = st.session_state.setdefault("requirement_chat", [])
+    for role, text in history[-8:]:
+        with st.chat_message(role):
+            st.write(text)
+    utterance = st.chat_input("例如：我要去游戏公司做策划")
+    if not utterance:
+        return
+    reply, updates, question = _resolve_for_page(utterance, _draft_doc(current), settings)
+    history.append(("user", utterance.strip()))
+    history.append(("assistant", reply))
+    if updates:
+        drafted = preview_with(_draft_doc(current), updates)
+        _store_draft(path, current, render_requirements(drafted), [reply], question)
+    st.rerun()
+
+
+def _resolve_for_page(utterance: str, doc: Requirements, settings: ModelSettings):
+    if settings.enabled():
+        with st.spinner("正在让模型整理这句。"):
+            return resolve_utterance(utterance, doc, settings)
+    return resolve_utterance(utterance, doc, None)
+
+
+def _store_draft(path: Path, current: Requirements, rendered: str, lines: list[str], question: str) -> None:
+    st.session_state.requirement_draft = rendered
+    st.session_state.requirement_base_rendered = rendered
+    st.session_state.requirement_fingerprint = current.fingerprint
+    st.session_state.requirement_question = question
+    st.session_state.requirement_lines = lines
 
 
 def _requirement_preview(path: Path, current: Requirements) -> None:
@@ -423,6 +502,8 @@ def _pack(view: JobView) -> dict:
         "employer_days": job.employer_days or "未知",
         "employer_start": job.employer_start or "未知",
         "industry": job.industry,
+        "verification": job.verification,
+        "also_sources": job.also_sources,
         "headcount": list(job.headcount) if job.headcount else None,
         "demo": job.demo,
         "conflicts": view.conflicts,
@@ -458,6 +539,8 @@ def _unpack(item: dict) -> JobView:
         employer_start="" if item.get("employer_start") == "未知" else (item.get("employer_start") or ""),
         industry=item.get("industry") or "",
         demo=bool(item.get("demo")),
+        verification=item.get("verification") or "",
+        also_sources=item.get("also_sources") or "",
     )
     return JobView(
         job=job,

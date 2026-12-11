@@ -69,14 +69,15 @@ def load_model_settings(path: Path) -> ModelSettings:
 
 
 def save_model_settings(path: Path, settings: ModelSettings) -> None:
-    _write_json(
-        path,
+    raw = _read_json(path)
+    raw.update(
         {
             "api_base_url": settings.api_base_url.strip(),
             "model": settings.model.strip(),
             "api_key": settings.api_key.strip(),
-        },
+        }
     )
+    _write_json(path, raw)
 
 
 def load_ui_state(path: Path) -> dict:

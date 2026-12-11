@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from company_library import normalize_name
 from job_requirements import UNSET, Requirements
 
 
@@ -31,6 +32,8 @@ class JobPosting:
     employer_start: str = ""
     industry: str = ""
     demo: bool = False
+    verification: str = ""
+    also_sources: str = ""
 
     def blob(self) -> str:
         return "\n".join(
@@ -87,6 +90,7 @@ def parse_scale(text: str) -> tuple[int | None, int | None] | None:
 
 def evaluate(job: JobPosting, requirements: Requirements, experiences: list[ExperienceSnippet]) -> JobView:
     view = JobView(job=job, excluded=False)
+    _hard_business(job, requirements, view)
     _hard_headcount(job, requirements, view)
     _hard_city(job, requirements, view)
     _hard_employment(job, requirements, view)
@@ -109,16 +113,31 @@ def evaluate(job: JobPosting, requirements: Requirements, experiences: list[Expe
     return view
 
 
+_SIZE_WORDS = ("大厂", "大公司", "大型公司", "名企", "小公司", "小厂", "创业公司", "大厂优先", "小公司也可以")
+
+
+def _role_piece(piece: str) -> str:
+    text = piece.strip()
+    for word in ("优先", "也可以", "希望", "想找"):
+        text = text.replace(word, "")
+    text = text.strip(" ，,。")
+    if not text or text in _SIZE_WORDS or text in ("大厂", "大公司", "小公司"):
+        return ""
+    return piece.strip()
+
+
 def requirements_terms(requirements: Requirements) -> list[str]:
     terms: list[str] = []
     for key in ("方向", "岗位业务", "公司业务", "希望做的工作"):
         value, _level = requirements.get(key)
         if value and value != UNSET:
-            compact = value.replace(" ", "")
-            terms.append(compact)
+            compact = _role_piece(value.replace(" ", ""))
+            if compact:
+                terms.append(compact)
             for piece in re.split(r"[\s、，,/]+", value):
-                if len(piece) >= 2:
-                    terms.append(piece)
+                kept = _role_piece(piece)
+                if len(kept) >= 2:
+                    terms.append(kept)
     extra: list[str] = []
     blob = "".join(terms)
     if "AI" in blob.upper() or "人工智能" in blob:
@@ -129,6 +148,10 @@ def requirements_terms(requirements: Requirements) -> list[str]:
     for term in terms + extra:
         if term and term not in seen:
             seen.append(term)
+    if not seen:
+        employment, _level = requirements.get("用工类型")
+        if employment and employment != UNSET:
+            seen.append("实习" if employment == "实习" else employment)
     return seen
 
 
@@ -138,7 +161,10 @@ def arrange_with(
     mode: str,
     window: str,
     now: datetime,
+    catalog_names: set[str] | None = None,
 ) -> Arranged:
+    names = catalog_names or set()
+    _apply_company_gate(views, requirements, names)
     hidden = [item for item in views if item.excluded]
     kept = [item for item in views if not item.excluded]
     if mode == "time":
@@ -148,16 +174,61 @@ def arrange_with(
             for item in kept
             if item not in primary and (item.job.published_at is None or _in_window_at(item.job.updated_at, window, now))
         ]
-        primary.sort(key=lambda item: (item.job.published_at or datetime.min, item.score), reverse=True)
-        unknown.sort(key=_recent_update, reverse=True)
+        primary.sort(key=lambda item: _time_key(item, names), reverse=True)
+        unknown.sort(key=lambda item: (_listed(item, names), _recent_update(item)), reverse=True)
         return Arranged(primary=primary, unknown_time=unknown, hidden=hidden)
     terms = requirements_terms(requirements)
     if terms:
         ranked = [item for item in kept if _contains_any(item.job.blob(), terms)]
     else:
         ranked = list(kept)
-    ranked.sort(key=lambda item: (item.score, -len(item.pending), item.job.published_at or datetime.min), reverse=True)
+    ranked.sort(
+        key=lambda item: (_listed(item, names), item.score, -len(item.pending), item.job.published_at or datetime.min),
+        reverse=True,
+    )
     return Arranged(primary=ranked, unknown_time=[], hidden=hidden)
+
+
+def _listed(item: JobView, names: set[str]) -> bool:
+    return normalize_name(item.job.company) in names
+
+
+def _time_key(item: JobView, names: set[str]) -> tuple:
+    return (_listed(item, names), item.job.published_at or datetime.min, item.score)
+
+
+def _apply_company_gate(views: list[JobView], requirements: Requirements, names: set[str]) -> None:
+    size, level = requirements.get("公司规模")
+    vague = size in ("大厂", "大厂优先") or ("大厂" in (size or "") and "1000" not in (size or "") and "公司表" not in (size or ""))
+    only_table = size == "只看公司表"
+    also_large = "1000" in (size or "")
+    for item in views:
+        listed = _listed(item, names)
+        if listed and not any("公司表" in point for point in item.points):
+            item.points.insert(0, "这家公司在公司表里，优先展示。")
+        if item.excluded:
+            continue
+        if vague:
+            item.pending.append("公司范围还没从固定选项里选定，这次不按大厂排除。")
+            continue
+        if only_table and not listed:
+            item.conflicts.append("这家不在公司表里，不符合你选的「只看公司表」。")
+            item.excluded = True
+            continue
+        if not also_large:
+            continue
+        head = item.job.headcount
+        known_big = bool(head and (head[0] or 0) >= 1000)
+        known_small = bool(head and head[1] and head[1] < 1000 and (head[0] or 0) < 1000)
+        if listed or known_big:
+            if known_big:
+                item.points.append("启事写的人数达到 1000 人以上。")
+            continue
+        if level == "必须满足" and known_small:
+            item.conflicts.append("公司人数低于 1000，不符合你选的公司范围。")
+            item.excluded = True
+            continue
+        item.pending.append("算不算1000人以上还不能确定：公司表里没有，启事也没写人数。")
 
 
 def _in_window(job: JobPosting, window: str, now: datetime) -> bool:
@@ -206,6 +277,20 @@ def _prefer(requirements: Requirements, key: str) -> str | None:
     return None
 
 
+def _hard_business(job: JobPosting, requirements: Requirements, view: JobView) -> None:
+    business = _must(requirements, "公司业务")
+    if not business:
+        return
+    hay = "\n".join((job.company, job.industry, job.title, job.description))
+    if business in hay:
+        view.points.append(f"公司或启事里写了「{business}」。")
+        return
+    if not job.description_complete:
+        view.pending.append(f"公司业务是不是{business}")
+        return
+    view.conflicts.append(f"启事里没有看到公司业务「{business}」。")
+
+
 def _hard_headcount(job: JobPosting, requirements: Requirements, view: JobView) -> None:
     low = _must(requirements, "人数下限")
     high = _must(requirements, "人数上限")
@@ -246,8 +331,8 @@ def _hard_employment(job: JobPosting, requirements: Requirements, view: JobView)
         if "实习" in text:
             view.points.append("招聘启事里写了实习。")
             return
-        if "社招" in job.employment or "社会招聘" in text:
-            view.conflicts.append("这是社会招聘，启事里没有写实习。")
+        if _looks_social(job, text):
+            view.conflicts.append("这是社会招聘或写明了工作年限，启事里没有写实习。")
             return
         view.pending.append("是不是实习")
         return
@@ -258,6 +343,14 @@ def _hard_employment(job: JobPosting, requirements: Requirements, view: JobView)
         view.points.append(f"招聘启事里写了{kind}。")
         return
     view.pending.append("用工类型")
+
+
+def _looks_social(job: JobPosting, text: str) -> bool:
+    if job.employment in ("社招", "全职"):
+        return True
+    if "社招" in text or "社会招聘" in text:
+        return True
+    return bool(re.search(r"\d+\s*年以上", text))
 
 
 def _hard_days(job: JobPosting, requirements: Requirements, view: JobView) -> None:
@@ -325,6 +418,14 @@ def _preference_points(job: JobPosting, requirements: Requirements, view: JobVie
             view.points.append(f"公司业务对得上「{company}」。")
         else:
             view.gaps.append(f"没有看到公司业务「{company}」。")
+    other = _prefer(requirements, "其他")
+    if other and "一线" in other:
+        if any(name in (job.location or "") for name in ("北京", "上海", "广州", "深圳")):
+            view.points.append(f"地点「{job.location}」在一线城市，符合优先项。")
+        elif job.location and job.location != "未知":
+            view.gaps.append(f"地点是「{job.location}」，不是优先的一线，这条仍保留。")
+        else:
+            view.pending.append("地点未知，还不能确认是不是一线。")
     city = _prefer(requirements, "城市")
     if city:
         if job.location and city.split("、")[0] in job.location:
