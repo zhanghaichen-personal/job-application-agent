@@ -294,10 +294,17 @@ def _arrival(clause: str, today: date) -> tuple[str, str, str] | None:
 
 
 def _direction(clause: str) -> str:
-    match = re.search(r"想找(.+)", clause)
-    if not match:
-        return ""
-    tail = match.group(1)
+    for pattern in (r"想找(.+)", r"想做(.+)", r"要做(.+)", r"去做(.+)", r"担任(.+)", r"做(.+)"):
+        match = re.search(pattern, clause)
+        if not match:
+            continue
+        tail = _clean_role(match.group(1))
+        if tail:
+            return tail
+    return ""
+
+
+def _clean_role(tail: str) -> str:
     for city in CITIES:
         tail = tail.replace(city, "")
     tail = tail.replace("的", "")

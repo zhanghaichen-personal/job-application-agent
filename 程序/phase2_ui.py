@@ -22,7 +22,8 @@ from job_requirements import (
     summary_lines,
 )
 from requirement_dialog import interpret
-from requirement_options import QUESTIONS, chat_reply, preview_with
+from requirement_model import resolve_utterance
+from requirement_options import QUESTIONS, preview_with
 from review_table import ReviewTable
 from search_flow import run_search
 
@@ -51,7 +52,7 @@ def render_requirements_page(settings: ModelSettings) -> None:
     for line in summary_lines(current):
         st.write(line)
     _preset_questions(path, current)
-    _short_dialog(path, current)
+    _short_dialog(path, current, settings)
     _requirement_preview(path, current)
     readback = st.session_state.get("readback_requirements") or ""
     if readback:
@@ -70,17 +71,23 @@ def render_requirements_page(settings: ModelSettings) -> None:
             _set_banner("请先写一句求职要求。", "warning")
             st.rerun()
         base = _draft_doc(current)
-        reading = interpret(utterance, base, date.today())
-        drafted = reading.apply(base, utterance.strip())
-        rendered = render_requirements(drafted)
+        reply, updates, question = _resolve_for_page(utterance, base, settings)
+        if updates:
+            drafted = preview_with(base, updates)
+            rendered = render_requirements(drafted)
+        else:
+            reading = interpret(utterance, base, date.today())
+            rendered = render_requirements(reading.apply(base, utterance.strip()))
+            question = question or reading.question
+            reply = reply or "\n".join(reading.lines)
         st.session_state.requirement_draft = rendered
         st.session_state.requirement_base_rendered = rendered
         st.session_state.requirement_fingerprint = current.fingerprint
-        st.session_state.requirement_question = reading.question
-        st.session_state.requirement_lines = reading.lines
+        st.session_state.requirement_question = question
+        st.session_state.requirement_lines = [reply] if reply else []
         st.rerun()
     if settings.enabled():
-        st.caption("模型已配置。这一步仍由本机规则整理条件，避免模型编造你没说过的人数或日期。")
+        st.caption("模型已接上。短对话和「整理成预览」会把这一句发给模型。只保留你原句里出现过的字段，不能另编人数或日期。")
     else:
         st.caption("现在没有可用的模型密钥。求职要求由本机规则整理，不会上传。")
 
@@ -299,23 +306,33 @@ def _preset_questions(path: Path, current: Requirements) -> None:
         st.rerun()
 
 
-def _short_dialog(path: Path, current: Requirements) -> None:
+def _short_dialog(path: Path, current: Requirements, settings: ModelSettings) -> None:
     st.subheader("短对话")
-    st.caption("说得清的先放进预览。只有公司范围这种没选定的说法才会追问，不会整句退回。")
+    if settings.enabled():
+        st.caption("这句话发给已配置的模型。你说出的岗位，比如策划，会记成方向。")
+    else:
+        st.caption("说得清的先放进预览。接上模型后，这一句改由模型解析。")
     history = st.session_state.setdefault("requirement_chat", [])
     for role, text in history[-8:]:
         with st.chat_message(role):
             st.write(text)
-    utterance = st.chat_input("例如：北京的产品实习，尽快到岗")
+    utterance = st.chat_input("例如：我要去游戏公司做策划")
     if not utterance:
         return
-    reply, updates = chat_reply(utterance, _draft_doc(current))
+    reply, updates, question = _resolve_for_page(utterance, _draft_doc(current), settings)
     history.append(("user", utterance.strip()))
     history.append(("assistant", reply))
     if updates:
         drafted = preview_with(_draft_doc(current), updates)
-        _store_draft(path, current, render_requirements(drafted), [reply], "")
+        _store_draft(path, current, render_requirements(drafted), [reply], question)
     st.rerun()
+
+
+def _resolve_for_page(utterance: str, doc: Requirements, settings: ModelSettings):
+    if settings.enabled():
+        with st.spinner("正在让模型整理这句。"):
+            return resolve_utterance(utterance, doc, settings)
+    return resolve_utterance(utterance, doc, None)
 
 
 def _store_draft(path: Path, current: Requirements, rendered: str, lines: list[str], question: str) -> None:
