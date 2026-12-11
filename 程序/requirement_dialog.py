@@ -32,6 +32,22 @@ CITIES = (
     "远程",
 )
 CN_NUM = {"一": "1", "二": "2", "两": "2", "三": "3", "四": "4", "五": "5", "六": "6", "七": "7"}
+INDUSTRIES = (
+    "游戏",
+    "互联网",
+    "人工智能",
+    "教育",
+    "金融",
+    "电商",
+    "硬件",
+    "内容",
+    "咨询",
+    "制造",
+    "医疗",
+    "汽车",
+    "文旅",
+    "消费",
+)
 
 
 @dataclass
@@ -128,13 +144,14 @@ def _read_clause(
     numbers = _headcount(clause)
     if numbers:
         low, high = numbers
+        firm = _firm(clause)
         if low is not None:
-            _set(result, current, "人数下限", str(low), level)
+            _set(result, current, "人数下限", str(low), firm)
         if high is not None:
-            _set(result, current, "人数上限", str(high), level)
-    company_business = _after(clause, ("公司从事", "公司做", "公司业务是", "公司是做"))
+            _set(result, current, "人数上限", str(high), firm)
+    company_business = _after(clause, ("公司从事", "公司做", "公司业务是", "公司是做")) or _company_business(clause)
     if company_business:
-        _set(result, current, "公司业务", company_business, level)
+        _set(result, current, "公司业务", company_business, _firm(clause))
     role_business = _after(clause, ("岗位负责", "具体岗位负责", "负责的业务是"))
     if role_business:
         _set(result, current, "岗位业务", role_business, level)
@@ -155,8 +172,12 @@ def _read_clause(
         result.notes["到岗核对"] = note
         result.touched_sections.add("到岗时间")
     cities = [city for city in CITIES if city in clause]
-    if cities:
+    if any(phrase in clause for phrase in ("位置不限", "地点不限", "城市不限", "地方不限", "工作地点不限")):
+        _set(result, current, "城市", "不限", "不限")
+    elif cities:
         _set(result, current, "城市", "、".join(cities), level)
+    if "一线" in clause:
+        _set(result, current, "其他", "一线城市优先", "优先考虑")
     if "实习" in clause:
         _set(result, current, "用工类型", "实习", level)
     elif any(word in clause for word in ("全职", "社招")):
@@ -184,6 +205,33 @@ def _ambiguous_size(clause: str) -> bool:
     if re.search(r"\d", clause):
         return False
     return True
+
+
+def _firm(clause: str) -> str:
+    if any(word in clause for word in ("最好", "优先", "希望", "也可以")):
+        return "优先考虑"
+    if "不限" in clause:
+        return "不限"
+    return "必须满足"
+
+
+def _company_business(clause: str) -> str:
+    if any(word in clause for word in ("大厂", "大公司", "小公司", "小厂", "创业公司")) and not any(
+        name in clause for name in INDUSTRIES
+    ):
+        return ""
+    for name in INDUSTRIES:
+        if name in clause and any(word in clause for word in ("公司", "行业", "业务")):
+            return name
+    if re.search(r"AI", clause, re.I) and "公司" in clause:
+        return "人工智能"
+    match = re.search(r"([\u4e00-\u9fffA-Za-z0-9]{2,12})(?:行业|公司)", clause)
+    if not match:
+        return ""
+    word = re.sub(r"^.*(?:以上的|以下的|的)", "", match.group(1))
+    if not word or word in ("这家", "那家", "我们", "你们") or "人" in word:
+        return ""
+    return word[:12]
 
 
 def _headcount(clause: str) -> tuple[int | None, int | None] | None:
@@ -257,5 +305,9 @@ def _direction(clause: str) -> str:
         tail = tail.replace(word, "")
     tail = re.sub(r"\s+", " ", tail).strip(" ，,。")
     if len(tail) < 2:
+        return ""
+    if re.search(r"\d+\s*人", tail) or tail.endswith(("公司", "行业")):
+        return ""
+    if tail in INDUSTRIES:
         return ""
     return tail[:40]

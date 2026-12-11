@@ -354,6 +354,112 @@ def scenario_shixiseng_detail_reads_duties() -> None:
     assert job.employer_days == "每周6天"
 
 
+def scenario_same_sentence_on_both_inputs() -> None:
+    from requirement_dialog import interpret
+    from requirement_options import chat_reply
+
+    sentence = "我想找1000人以上的游戏公司，位置不限，最好是一线城市"
+    _reply, updates = chat_reply(sentence, blank_requirements())
+    applied = interpret(sentence, blank_requirements()).apply(blank_requirements(), sentence)
+    for key in ("人数下限", "公司业务", "城市", "其他"):
+        assert applied.get(key)[0] == updates[key][0]
+        assert applied.get(key)[1] == updates[key][1]
+    assert applied.get("方向")[0] == "未说明"
+    reply, more = chat_reply("我想每周只能去3天，成都也可以", blank_requirements())
+    assert more["每周天数"][0] == "3"
+    assert more["城市"][0] == "成都"
+    assert "还没看出" not in reply
+    internet = interpret("我想找互联网公司，城市不限", blank_requirements())
+    assert internet.updates["公司业务"] == ("互联网", "必须满足")
+    assert internet.updates["城市"] == ("不限", "不限")
+    assert "方向" not in internet.updates
+
+
+def scenario_catalog_business_lists_unread_companies() -> None:
+    rows = load_companies(ROOT / "data" / "companies.csv")
+    doc = blank_requirements()
+    doc.values["公司业务"] = "游戏"
+    doc.levels["公司业务"] = "必须满足"
+    doc.values["人数下限"] = "1000"
+    doc.levels["人数下限"] = "必须满足"
+
+    def source(_keywords):
+        studio = _job(
+            company="点点互动",
+            source_job_id="studio",
+            title="发行实习",
+            description="协助发行排期。地点北京。",
+            description_complete=True,
+            industry="",
+        )
+        video = _job(
+            company="快手",
+            source_job_id="video",
+            title="产品实习生",
+            description="负责短视频产品。地点北京。",
+            description_complete=True,
+            industry="",
+        )
+        return [studio, video], SourceReport("测试平台", True, "读到 2 条。", 2, "checked")
+
+    report, arranged = run_search(
+        doc,
+        mode="match",
+        window="不限",
+        now=NOW,
+        experiences=[],
+        catalog=rows,
+        official={},
+        platforms=(source,),
+        post=lambda *_args, **_kwargs: {"code": 200, "data": {"list": []}},
+        do_sync=False,
+    )
+    shown = [item.job.company for item in arranged.primary]
+    hidden = [item.job.company for item in arranged.hidden]
+    assert "点点互动" in shown
+    assert "快手" in hidden
+    assert "海乐美" in report.catalog_gap
+    assert "柠檬微趣" in report.catalog_gap
+    assert "快手" not in report.catalog_gap
+    assert "点点互动" not in report.catalog_gap
+    studio = next(item for item in arranged.primary if item.job.company == "点点互动")
+    assert any("公司人数" in item for item in studio.pending)
+
+
+def scenario_platform_id_and_later_detail() -> None:
+    from platform_sources import _fill_shixiseng_details, _platform_job
+
+    job = _platform_job(
+        "实习僧",
+        "https://www.shixiseng.com/intern/inn_d20rxg3ukixu?pcm=pc_SearchList",
+        "销售实习",
+        "庄重读书会",
+    )
+    assert job.source_job_id == "inn_d20rxg3ukixu"
+    assert "?" not in job.url
+    jobs = [
+        _job(
+            source="实习僧",
+            source_job_id=f"inn_{index}",
+            url=f"https://www.shixiseng.com/intern/inn_{index}",
+            description="",
+            description_complete=False,
+        )
+        for index in range(9)
+    ]
+
+    def get(_url):
+        return 200, (
+            '<div class="job_detail">工作内容：电话邀请学员报名试听课，并完成登记。'
+            "岗位要求：在校大学生优先，沟通清楚，可以接受一周到岗六天。</div>"
+        )
+
+    _fill_shixiseng_details(jobs, get)
+    assert jobs[8].description_complete
+    assert "电话邀请" in jobs[8].description
+    assert "在校大学生" in jobs[8].description
+
+
 def scenario_chat_asks_instead_of_inventing_dachang() -> None:
     from requirement_options import chat_reply
 
@@ -478,6 +584,9 @@ def main() -> int:
         ("去重助手", scenario_duplicate_helper),
         ("公司表里的公司排在前面", scenario_table_company_sorts_first),
         ("宽泛的一句能生成预览", scenario_broad_sentence_becomes_preview),
+        ("两处输入认同一句", scenario_same_sentence_on_both_inputs),
+        ("公司表对得上但没读到要列出来", scenario_catalog_business_lists_unread_companies),
+        ("平台职位号去掉参数并读后面的详情", scenario_platform_id_and_later_detail),
         ("实习僧详情读到职责和每周天数", scenario_shixiseng_detail_reads_duties),
         ("大厂先问再选", scenario_chat_asks_instead_of_inventing_dachang),
         ("大厂不是搜索词", scenario_dachang_is_not_a_search_term),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from job_requirements import Requirements, apply_updates
+from requirement_dialog import interpret
 
 QUESTIONS: list[tuple[str, str, list[tuple[str, str]]]] = [
     (
@@ -57,16 +58,24 @@ def chat_reply(text: str, doc: Requirements) -> tuple[str, dict[str, tuple[str, 
     utterance = text.strip()
     if not utterance:
         return "先写一句，或直接在上面选。", {}
-    updates = _understood(utterance)
+    found = interpret(utterance, doc)
+    updates = dict(found.updates)
     for key, choices in CHOICE_OF.items():
         if key in updates:
             continue
         for label, level in choices.items():
-            if label != "不限" and label in utterance:
-                updates[key] = (label, level)
-    question = ""
+            if label == "不限" or label not in utterance:
+                continue
+            if label.isdigit() and not re.search(rf"(?<!\d){label}(?!\d)", utterance):
+                continue
+            updates[key] = (label, level)
+    for key, pair in _understood(utterance).items():
+        updates[key] = pair
+    question = found.question
     if any(word in utterance for word in ("大厂", "大公司", "名企", "大型公司")) and "人数下限" not in updates:
-        question = "公司范围还没选定。请选：只看公司表，或公司表优先并且1000人以上也看，或不限。"
+        chosen, _level = updates.get("公司规模", ("", ""))
+        if chosen not in ("只看公司表", "公司表优先，1000人以上也看", "不限"):
+            question = question or "公司范围还没选定。请选：只看公司表，或公司表优先并且1000人以上也看，或不限。"
     if not updates and question:
         return question, {}
     if not updates:

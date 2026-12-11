@@ -115,14 +115,26 @@ def demo_jobs(now: datetime) -> list[JobPosting]:
 
 
 class SearchReport:
-    def __init__(self, sources: list[SourceReport], sync: SyncResult | None = None) -> None:
+    def __init__(
+        self,
+        sources: list[SourceReport],
+        sync: SyncResult | None = None,
+        catalog_gap: list[str] | None = None,
+    ) -> None:
         self.sources = sources
         self.sync = sync
+        self.catalog_gap = list(catalog_gap or [])
         self.fetched = sum(item.fetched for item in sources)
         self.ok = any(item.ok for item in sources) or not sources
         lines = [item.message for item in sources]
         if sync and sync.message:
             lines.append(sync.message)
+        if self.catalog_gap:
+            lines.append(
+                "公司表里这些公司和这次的公司业务对得上，但这轮没有自动读到职位："
+                + "、".join(self.catalog_gap)
+                + "。没有把它们当成零岗位。"
+            )
         self.message = "\n".join(lines)
 
 
@@ -153,6 +165,7 @@ def run_search(
             loaded = github_from_config(CONFIG)
             client = loaded[1] if loaded else None
         companies, sync_result = sync_catalog(companies, client, now=now)
+    base_catalog = list(companies)
     sources: list[SourceReport] = []
     jobs: list[JobPosting] = []
 
@@ -191,12 +204,14 @@ def run_search(
     jobs = merge_duplicates(jobs)
     if do_sync:
         companies, sync_result = sync_catalog(companies, client, now=now)
+    _stamp_catalog(jobs, base_catalog)
     views = [evaluate(job, requirements, experiences) for job in jobs]
     catalog_names: set[str] = set()
     for company in companies:
         catalog_names.update(company.names())
     arranged = arrange_with(views, requirements, mode, window, now, catalog_names)
-    return SearchReport(sources, sync_result), arranged
+    gap = _catalog_gap(base_catalog, jobs, requirements)
+    return SearchReport(sources, sync_result, gap), arranged
 
 
 def merge_duplicates(jobs: list[JobPosting]) -> list[JobPosting]:
@@ -289,6 +304,34 @@ def _remember_platforms(rows: list[Company], jobs: list[JobPosting], url_check=N
             ),
         )
     return updated
+
+
+def _stamp_catalog(jobs: list[JobPosting], companies: list[Company]) -> None:
+    for job in jobs:
+        row = find_company(companies, job.company)
+        if row is None:
+            continue
+        if not job.industry and row.business:
+            job.industry = row.business
+
+
+def _catalog_gap(companies: list[Company], jobs: list[JobPosting], requirements: Requirements) -> list[str]:
+    business, _level = requirements.get("公司业务")
+    if not business or business in ("未说明", "不限"):
+        return []
+    covered: set[str] = set()
+    for job in jobs:
+        row = find_company(companies, job.company)
+        if row is not None:
+            covered.add(row.name)
+    missing = []
+    for company in companies:
+        if not company.active() or company.name in covered:
+            continue
+        if business not in (company.business or ""):
+            continue
+        missing.append(company.name)
+    return missing
 
 
 def _url_opens(url: str) -> bool:

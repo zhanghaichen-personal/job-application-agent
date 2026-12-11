@@ -124,6 +124,7 @@ def render_search_page() -> None:
             st.session_state.search_primary = []
             st.session_state.search_unknown = []
             st.session_state.search_hidden = []
+            st.session_state.search_catalog_gap = []
             st.rerun()
         table = ReviewTable(_review_path(path))
         shown = list(arranged.primary) + list(arranged.unknown_time)
@@ -136,6 +137,7 @@ def render_search_page() -> None:
         st.session_state.search_primary = [_pack(item) for item in arranged.primary]
         st.session_state.search_unknown = [_pack(item) for item in arranged.unknown_time]
         st.session_state.search_hidden = [_pack(item) for item in arranged.hidden]
+        st.session_state.search_catalog_gap = list(report.catalog_gap)
         st.session_state.search_mode_label = mode
         st.rerun()
     if "search_report" in st.session_state:
@@ -193,6 +195,11 @@ def _render_search_result(path: Path) -> None:
             st.warning("来源打开了，读到的岗位里没有留下符合条件的。和来源打不开不是同一件事。")
     elif not primary:
         st.info("默认结果是空的。下面如果有「发布时间未知」或「只有更新时间」的岗位，不能算作新发布。")
+    gap = st.session_state.get("search_catalog_gap") or []
+    if gap:
+        shown = "、".join(gap[:12])
+        extra = f"，还有 {len(gap) - 12} 家" if len(gap) > 12 else ""
+        st.info("公司表里这些公司和这次的公司业务对得上，但这轮没有自动读到职位：" + shown + extra + "。没有把它们当成零岗位。")
     mode_label = st.session_state.get("search_mode_label") or ""
     st.caption("先排公司表里的公司，再排其他公司。大厂只认公司表，或启事写明 1000 人以上。成立时长和薪资这版没有数据，不筛。")
     if mode_label == "按匹配度":
@@ -250,13 +257,13 @@ def _job_card(item: dict, table: ReviewTable, path: Path) -> None:
             st.write("还没对上的偏好：")
             for line in item["gaps"]:
                 st.write("- " + line)
+        if item.get("description"):
+            st.write("工作内容和岗位要求：")
+            st.code(item["description"][:2000], language="text")
         if item.get("quotes"):
-            st.write("职位要求里的原句：")
+            st.write("对上的原句：")
             for line in item["quotes"]:
                 st.code(line, language="text")
-        elif item.get("description"):
-            st.write("职位要求原文：")
-            st.code(item["description"][:1200], language="text")
         if item.get("experience"):
             st.write("经历库里对得上的条目：")
             for line in item["experience"]:
@@ -294,7 +301,7 @@ def _preset_questions(path: Path, current: Requirements) -> None:
 
 def _short_dialog(path: Path, current: Requirements) -> None:
     st.subheader("短对话")
-    st.caption("说大厂的时候会先问你，不会自己猜。对得上选项才放进预览。")
+    st.caption("说得清的先放进预览。只有公司范围这种没选定的说法才会追问，不会整句退回。")
     history = st.session_state.setdefault("requirement_chat", [])
     for role, text in history[-8:]:
         with st.chat_message(role):

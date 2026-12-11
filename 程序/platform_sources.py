@@ -83,34 +83,44 @@ def _shixiseng_jobs(page: str) -> list[JobPosting]:
 
 
 def _fill_shixiseng_details(jobs: list[JobPosting], get: Callable) -> None:
-    for job in jobs[:8]:
-        try:
-            status, body = get(job.url)
-        except Exception as exc:
-            job.description = f"详情页没有打开：{exc}。原链接仍可用。"
-            job.description_complete = False
-            continue
-        if status >= 400:
-            job.description = f"详情页没有打开：HTTP {status}。原链接仍可用。"
-            job.description_complete = False
-            continue
-        found = re.search(r'class="job_detail"[^>]*>(.*?)</div>', body, re.S)
-        if not found:
-            job.description = "详情页打开了，但没有找到职位描述。原链接仍可用。"
-            job.description_complete = False
-            continue
-        text = _readable(found.group(1))
-        if len(text) < 40:
-            job.description = "详情页的职位描述太短，没有当成完整 JD。原链接仍可用。\n" + text
-            job.description_complete = False
-            continue
-        job.description = text
-        job.description_complete = True
-        if "上海" in text:
-            job.location = job.location or "上海"
-        days = _days_from_text(text)
-        if days:
-            job.employer_days = f"每周{days}天"
+    if len(jobs) <= 1:
+        for job in jobs:
+            _fill_one_shixiseng_detail(job, get)
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda job: _fill_one_shixiseng_detail(job, get), jobs))
+
+
+def _fill_one_shixiseng_detail(job: JobPosting, get: Callable) -> None:
+    try:
+        status, body = get(job.url)
+    except Exception as exc:
+        job.description = f"详情页没有打开：{exc}。原链接仍可用。"
+        job.description_complete = False
+        return
+    if status >= 400:
+        job.description = f"详情页没有打开：HTTP {status}。原链接仍可用。"
+        job.description_complete = False
+        return
+    found = re.search(r'class="job_detail"[^>]*>(.*?)</div>', body, re.S)
+    if not found:
+        job.description = "详情页打开了，但没有找到职位描述。原链接仍可用。"
+        job.description_complete = False
+        return
+    text = _readable(found.group(1))
+    if len(text) < 40:
+        job.description = "详情页的职位描述太短，没有当成完整 JD。原链接仍可用。\n" + text
+        job.description_complete = False
+        return
+    job.description = text
+    job.description_complete = True
+    if "上海" in text and not job.location:
+        job.location = "上海"
+    days = _days_from_text(text)
+    if days:
+        job.employer_days = f"每周{days}天"
 
 
 def _days_from_text(text: str) -> str:
@@ -142,14 +152,15 @@ def _zhipin_jobs(html: str) -> list[JobPosting]:
 
 
 def _platform_job(source: str, url: str, title: str, company: str) -> JobPosting:
-    job_id = url.rstrip("/").rsplit("/", 1)[-1][:80]
+    clean = (url or "").split("?", 1)[0]
+    job_id = clean.rstrip("/").rsplit("/", 1)[-1][:80]
     return JobPosting(
         source=source,
         source_job_id=job_id,
         title=title or "未命名岗位",
         company=company,
         location="",
-        url=url,
+        url=clean,
         published_at=None,
         updated_at=None,
         description="",
