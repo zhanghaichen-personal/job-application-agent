@@ -96,6 +96,7 @@ def evaluate(job: JobPosting, requirements: Requirements, experiences: list[Expe
     _hard_employment(job, requirements, view)
     _hard_days(job, requirements, view)
     _hard_avoid(job, requirements, view)
+    _hard_stated_limits(job, requirements, view)
     _hard_start(job, requirements, view)
     _preference_points(job, requirements, view)
     view.experience = _experience_hits(job, experiences)
@@ -177,11 +178,15 @@ def arrange_with(
         primary.sort(key=lambda item: _time_key(item, names), reverse=True)
         unknown.sort(key=lambda item: (_listed(item, names), _recent_update(item)), reverse=True)
         return Arranged(primary=primary, unknown_time=unknown, hidden=hidden)
-    terms = requirements_terms(requirements)
-    if terms:
-        ranked = [item for item in kept if _contains_any(item.job.blob(), terms)]
+    role_terms = _direction_terms(requirements)
+    if role_terms:
+        ranked = [item for item in kept if _contains_any(item.job.blob(), role_terms)]
     else:
-        ranked = list(kept)
+        terms = requirements_terms(requirements)
+        if terms:
+            ranked = [item for item in kept if _contains_any(item.job.blob(), terms)]
+        else:
+            ranked = list(kept)
     ranked.sort(
         key=lambda item: (_listed(item, names), item.score, -len(item.pending), item.job.published_at or datetime.min),
         reverse=True,
@@ -246,6 +251,25 @@ def _in_window_at(moment: datetime | None, window: str, now: datetime) -> bool:
 
 def _recent_update(view: JobView) -> datetime:
     return view.job.updated_at or view.job.published_at or datetime.min
+
+
+def _direction_terms(requirements: Requirements) -> list[str]:
+    value, level = requirements.get("方向")
+    if not value or value == UNSET or level == "不限":
+        return []
+    pieces = [value.replace(" ", "")]
+    pieces.extend(part.strip() for part in re.split(r"[\s、，,/或]+", value))
+    compact = pieces[0]
+    if len(compact) > 4:
+        pieces.append(compact[-2:])
+    for word in ("策划", "产品", "运营", "设计"):
+        if word in value:
+            pieces.append(word)
+    seen: list[str] = []
+    for piece in pieces:
+        if len(piece) >= 2 and piece not in seen:
+            seen.append(piece)
+    return seen
 
 
 def _contains_any(text: str, terms: list[str]) -> bool:
@@ -315,8 +339,8 @@ def _hard_city(job: JobPosting, requirements: Requirements, view: JobView) -> No
     if not job.location or job.location == "未知":
         view.pending.append("工作地点")
         return
-    names = [part for part in re.split(r"[、，,\s]+", city) if part]
-    if any(name in job.location for name in names) or any(word in job.location for word in ("远程", "全国", "不限")):
+    names = [part for part in re.split(r"[、，,\s]+", city) if part and part != "不限"]
+    if names and any(name in job.location for name in names):
         view.points.append(f"工作地点写的是「{job.location}」，对得上你要求的 {city}。")
         return
     view.conflicts.append(f"工作地点是「{job.location}」，不是你必须去的 {city}。")
@@ -353,6 +377,30 @@ def _looks_social(job: JobPosting, text: str) -> bool:
     return bool(re.search(r"\d+\s*年以上", text))
 
 
+_DAY_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7}
+
+
+def _day_number(token: str) -> int | None:
+    if token.isdigit():
+        return int(token)
+    return _DAY_NUM.get(token)
+
+
+def _day_limit(text: str) -> tuple[str, int | None, int | None]:
+    pair = re.search(r"([0-9一二两三四五六七])\s*[-~到至]\s*([0-9一二两三四五六七])", text)
+    if pair:
+        return "range", _day_number(pair.group(1)), _day_number(pair.group(2))
+    found = re.search(r"([0-9一二两三四五六七])", text)
+    number = _day_number(found.group(1)) if found else None
+    if number is None:
+        return "unknown", None, None
+    if any(word in text for word in ("最多", "至多", "上限")):
+        return "max", None, number
+    if any(word in text for word in ("至少", "最少", "下限")):
+        return "min", number, None
+    return "exact", number, number
+
+
 def _hard_days(job: JobPosting, requirements: Requirements, view: JobView) -> None:
     days = _must(requirements, "每周天数")
     if not days:
@@ -361,13 +409,55 @@ def _hard_days(job: JobPosting, requirements: Requirements, view: JobView) -> No
     if not found:
         view.pending.append("每周到岗天数")
         return
-    got = {"一": "1", "二": "2", "两": "2", "三": "3", "四": "4", "五": "5", "六": "6", "七": "7"}.get(
-        found.group(1), found.group(1)
-    )
-    if got == days:
+    got = _day_number(found.group(1))
+    if got is None:
+        view.pending.append("每周到岗天数")
+        return
+    kind, low, high = _day_limit(days)
+    if kind == "max" and high is not None:
+        if got <= high:
+            view.points.append(f"启事写每周{got}天，没有超过你说的最多{high}天。")
+        else:
+            view.conflicts.append(f"启事写每周{got}天，超过了你最多{high}天。")
+        return
+    if kind == "min" and low is not None:
+        if got >= low:
+            view.points.append(f"启事写每周{got}天，不少于你说的至少{low}天。")
+        else:
+            view.conflicts.append(f"启事写每周{got}天，少于你至少{low}天。")
+        return
+    if kind == "range" and low is not None and high is not None:
+        if low <= got <= high:
+            view.points.append(f"启事写每周{got}天，落在你说的{low}到{high}天里。")
+        else:
+            view.conflicts.append(f"启事写每周{got}天，不在你说的{low}到{high}天里。")
+        return
+    if str(got) == days or (kind == "exact" and got == low):
         view.points.append(f"启事写了每周{got}天，和你要求的一样。")
     else:
         view.conflicts.append(f"启事写每周{got}天，你要求每周{days}天。")
+
+
+def _hard_stated_limits(job: JobPosting, requirements: Requirements, view: JobView) -> None:
+    other = _must(requirements, "其他")
+    if not other:
+        return
+    for phrase in re.findall(r"(?:不想做|不想|不要|别做|排除)([^，。；\s]{2,12})", other):
+        if phrase in job.title or phrase in job.description:
+            view.conflicts.append(f"启事里有你不想要的「{phrase}」。")
+    daily = re.search(r"日薪至少\s*(\d+)", other)
+    if not daily:
+        return
+    minimum = int(daily.group(1))
+    blob = job.title + "\n" + job.description
+    if "无薪" in blob:
+        view.conflicts.append(f"这是无薪，低于你要求的日薪 {minimum}。")
+        return
+    found = re.search(r"日薪\s*(\d+)", blob)
+    if found and int(found.group(1)) < minimum:
+        view.conflicts.append(f"启事日薪 {found.group(1)}，低于你至少 {minimum}。")
+    elif not found:
+        view.pending.append("日薪")
 
 
 def _hard_avoid(job: JobPosting, requirements: Requirements, view: JobView) -> None:
