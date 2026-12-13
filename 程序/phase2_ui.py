@@ -309,7 +309,7 @@ def _preset_questions(path: Path, current: Requirements) -> None:
 def _short_dialog(path: Path, current: Requirements, settings: ModelSettings) -> None:
     st.subheader("短对话")
     if settings.enabled():
-        st.caption("这句话发给已配置的模型。你说出的岗位，比如策划，会记成方向。")
+        st.caption("这句话发给已配置的模型。预览只采用模型给出的字段。")
     else:
         st.caption("说得清的先放进预览。接上模型后，这一句改由模型解析。")
     history = st.session_state.setdefault("requirement_chat", [])

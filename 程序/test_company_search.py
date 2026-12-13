@@ -470,11 +470,10 @@ def scenario_planner_role_is_direction() -> None:
     assert "岗位方向没指定" not in reply
 
 
-def scenario_model_parses_role_and_drops_inventions() -> None:
+def scenario_model_preview_keeps_model_fields() -> None:
     from config_store import ModelSettings
     from requirement_model import resolve_utterance
 
-    sentence = "我要去游戏公司做策划"
     settings = ModelSettings(api_base_url="https://api.example.com/v1", model="demo", api_key="sk-secret-token-value")
 
     class _Response:
@@ -495,39 +494,93 @@ def scenario_model_parses_role_and_drops_inventions() -> None:
             self.calls.append({"url": url, "json": json, "headers": headers})
             return _Response(self.content)
 
-    good = _Client(
-        '{"updates":[{"key":"方向","value":"策划","level":"优先考虑"},'
-        '{"key":"公司业务","value":"游戏","level":"必须满足"},'
-        '{"key":"人数下限","value":"9999","level":"必须满足"},'
-        '{"key":"方向","value":"产品","level":"优先考虑"}],"question":""}'
-    )
-    reply, updates, _question = resolve_utterance(sentence, blank_requirements(), settings, client=good)
-    assert updates["方向"] == ("策划", "优先考虑")
-    assert updates["公司业务"] == ("游戏", "必须满足")
-    assert "人数下限" not in updates
-    assert "产品" not in reply
-    assert "岗位方向没指定" not in reply
+    sentence = "一周最多四天"
+    cap = _Client('{"updates":[{"key":"每周天数","value":"最多四天","level":"必须满足"}],"question":""}')
+    reply, updates, _question = resolve_utterance(sentence, blank_requirements(), settings, client=cap)
+    assert updates == {"每周天数": ("最多四天", "必须满足")}
     assert "模型按这句整理" in reply
-    sent = good.calls[0]
-    assert sent["json"]["messages"][1]["content"] == sentence
-    assert "做策划" in sent["json"]["messages"][0]["content"]
-    assert "个人经历" not in sent["json"]["messages"][1]["content"]
-    assert "sk-secret-token-value" not in reply
+    assert "本机规则" not in reply
 
+    sentence = "我要去游戏公司做策划"
     only_business = _Client('{"updates":[{"key":"公司业务","value":"游戏","level":"必须满足"}],"question":""}')
     reply, updates, _question = resolve_utterance(sentence, blank_requirements(), settings, client=only_business)
-    assert updates["公司业务"][0] == "游戏"
-    assert updates["方向"][0] == "策划"
+    assert updates == {"公司业务": ("游戏", "必须满足")}
+    assert "方向" not in updates
     assert "岗位方向没指定" not in reply
+    sent = only_business.calls[0]
+    assert sent["json"]["messages"][1]["content"] == sentence
+    assert "做策划" in sent["json"]["messages"][0]["content"]
+    assert "sk-secret-token-value" not in reply
 
     class _Broken:
         def post(self, url, json=None, headers=None):
             raise RuntimeError("连接失败 sk-secret-token-value")
 
     failed, fallback, _question = resolve_utterance(sentence, blank_requirements(), settings, client=_Broken())
-    assert "本机规则" in failed
-    assert fallback["方向"][0] == "策划"
+    assert fallback == {}
+    assert "没有解析成" in failed
+    assert "预览不改" in failed
+    assert "本机规则" not in failed
+    assert "岗位方向没指定" not in failed
     assert "sk-secret-token-value" not in failed
+
+
+def scenario_search_respects_role_city_and_day_cap() -> None:
+    requirements = blank_requirements()
+    requirements.values["方向"] = "策划"
+    requirements.levels["方向"] = "优先考虑"
+    requirements.values["公司业务"] = "游戏"
+    requirements.levels["公司业务"] = "必须满足"
+    requirements.values["城市"] = "北京"
+    requirements.levels["城市"] = "必须满足"
+    requirements.values["每周天数"] = "最多四天"
+    requirements.levels["每周天数"] = "必须满足"
+    requirements.values["其他"] = "日薪至少300"
+    requirements.levels["其他"] = "必须满足"
+    plan = _job(
+        source_job_id="plan",
+        title="游戏策划实习生",
+        location="北京",
+        industry="游戏",
+        description="游戏公司游戏策划。每周3天。日薪300。",
+    )
+    ops = _job(
+        source_job_id="ops",
+        title="游戏运营",
+        location="北京",
+        industry="游戏",
+        description="游戏公司游戏运营。每周3天。日薪300。",
+    )
+    remote = _job(
+        source_job_id="remote",
+        title="游戏策划实习生",
+        location="远程",
+        industry="游戏",
+        description="远程游戏策划。每周3天。日薪300。",
+    )
+    five = _job(
+        source_job_id="five",
+        title="游戏策划实习生",
+        location="北京",
+        industry="游戏",
+        description="游戏策划。每周5天。日薪300。",
+    )
+    unpaid = _job(
+        source_job_id="unpaid",
+        title="游戏策划实习生",
+        location="北京",
+        industry="游戏",
+        description="游戏策划。每周3天。无薪实习。",
+    )
+    views = [evaluate(job, requirements, []) for job in (plan, ops, remote, five, unpaid)]
+    arranged = arrange_with(views, requirements, "match", "不限", NOW)
+    shown = [item.job.source_job_id for item in arranged.primary]
+    hidden = [item.job.source_job_id for item in arranged.hidden]
+    assert shown == ["plan"]
+    assert "ops" not in shown
+    assert "remote" in hidden
+    assert "five" in hidden
+    assert "unpaid" in hidden
 
 
 def scenario_chat_asks_instead_of_inventing_dachang() -> None:
@@ -656,7 +709,8 @@ def main() -> int:
         ("宽泛的一句能生成预览", scenario_broad_sentence_becomes_preview),
         ("两处输入认同一句", scenario_same_sentence_on_both_inputs),
         ("做策划记成岗位方向", scenario_planner_role_is_direction),
-        ("模型解析岗位并丢掉编造", scenario_model_parses_role_and_drops_inventions),
+        ("预览采用模型给出的字段", scenario_model_preview_keeps_model_fields),
+        ("搜索认岗位、城市和天数上限", scenario_search_respects_role_city_and_day_cap),
         ("公司表对得上但没读到要列出来", scenario_catalog_business_lists_unread_companies),
         ("平台职位号去掉参数并读后面的详情", scenario_platform_id_and_later_detail),
         ("实习僧详情读到职责和每周天数", scenario_shixiseng_detail_reads_duties),

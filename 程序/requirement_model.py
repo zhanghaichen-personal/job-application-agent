@@ -1,8 +1,7 @@
-"""把一句求职要求交给已配置的模型。程序只收下原句里出现过的字段。"""
+"""把一句求职要求交给已配置的模型。预览采用模型给出的字段。"""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from analyzer import chat_completions_url, parse_model_json
@@ -14,35 +13,10 @@ from requirement_options import chat_reply
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_PATH = ROOT / "skills" / "requirement-parse" / "SKILL.md"
 LEVELS = {"必须满足", "优先考虑", "不限"}
-TRIGGERS = {
-    ("其他", "一线城市优先"): ("一线",),
-    ("城市", "不限"): ("不限",),
-    ("最早到岗", "尽快"): ("尽快", "随时"),
-    ("用工类型", "实习"): ("实习",),
-    ("用工类型", "校招"): ("校招",),
-    ("用工类型", "全职"): ("全职", "社招"),
-    ("公司规模", "人数不限"): ("人数不限", "规模不限", "公司大小不限"),
-}
 
 
 def load_skill() -> str:
     return SKILL_PATH.read_text(encoding="utf-8")
-
-
-def grounded(utterance: str, key: str, value: str) -> bool:
-    value = (value or "").strip()
-    if not value or key not in LEVEL_FIELDS:
-        return False
-    triggers = TRIGGERS.get((key, value))
-    if triggers is not None:
-        return any(word in utterance for word in triggers)
-    if key in ("人数下限", "人数上限", "每周天数"):
-        return value.isdigit() and value in utterance
-    if key == "城市":
-        parts = [part for part in re.split(r"[、，,\s]+", value) if part]
-        return bool(parts) and all(part in utterance for part in parts)
-    compact = re.sub(r"\s+", "", value)
-    return bool(compact) and compact in re.sub(r"\s+", "", utterance)
 
 
 def parse_with_model(
@@ -95,22 +69,15 @@ def parse_with_model(
         key = str(item.get("key") or "").strip()
         value = str(item.get("value") or "").strip()
         level = str(item.get("level") or "").strip()
+        if key not in LEVEL_FIELDS or not value:
+            continue
         if level not in LEVELS:
             level = "优先考虑"
-        if not grounded(utterance, key, value):
-            continue
         updates[key] = (value, level)
     question = str(data.get("question") or "").strip().replace("\n", " ")
     if len(question) > 120:
         question = question[:120]
     return updates, question
-
-
-def _fill_gaps(utterance: str, doc: Requirements, updates: dict[str, tuple[str, str]]) -> None:
-    _reply, local = chat_reply(utterance, doc)
-    for key, pair in local.items():
-        if key not in updates:
-            updates[key] = pair
 
 
 def resolve_utterance(
@@ -127,13 +94,10 @@ def resolve_utterance(
     try:
         updates, question = parse_with_model(utterance, settings, client=client)
     except Exception as exc:
-        reply, updates = chat_reply(utterance, doc)
-        note = "模型这次没有解析成，先按本机规则。" + redact(str(exc), settings.api_key)
-        return note + reply, updates, ""
+        note = "模型这次没有解析成，预览不改。" + redact(str(exc), settings.api_key)
+        return note, {}, ""
     if not updates and not question:
-        reply, updates = chat_reply(utterance, doc)
-        return "模型没有给出对得上原句的字段，先按本机规则。" + reply, updates, ""
-    _fill_gaps(utterance, doc, updates)
+        return "模型没有给出字段，预览不改。", {}, ""
     if not updates:
         return question, {}, question
     parts = [f"{key}是「{value}」" for key, (value, _level) in updates.items()]
